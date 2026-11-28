@@ -61,7 +61,7 @@ def test_original_hpss_stems_have_identical_wav_clock(bits, channels):
     assert data["output_bits"] == bits
     assert [row["name"] for row in data["members"]] == list(MEMBERS[1:])
     for wav in (harmonic, percussive):
-        meta = inspect_wav_bytes(wav)
+        meta, _ = inspect_wav_bytes(wav)
         assert meta.sample_rate == audio.sample_rate
         assert meta.channels == channels
         assert meta.frames == audio.frames

@@ -88,7 +88,7 @@ def test_bad_output_digest_fails_without_publishing(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("invalid", [
-    ["--n-fft", "129"], ["--hop-frames", "0"],
+    ["--n-fft", "32"], ["--hop-frames", "0"],
     ["--harmonic-median-frames", "4"],
     ["--percussive-median-bins", "128"],
     ["--mask-power", "nan"], ["--mask-power", "9"],
