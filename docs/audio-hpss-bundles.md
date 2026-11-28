@@ -77,3 +77,26 @@ The archive is intentionally incompatible with Sonumio's original procedural
 sound-pack protocol: a source-separation archive does not contain an original
 instrument-generation recipe, so claiming replay verification would be
 misleading. Keep these provenance categories distinct.
+
+## Reassembly audit against the exact original
+
+A package alone cannot prove its claimed source waveform. For a stronger
+result, the verifier accepts a separate canonical original PCM WAV, decodes
+that audio, and verifies its digest against the ZIP's recorded decoded-float32
+source identity. **No unpinned source is silently accepted.** It then
+reassembles the integer-PCM harmonic and percussive members in float64 and
+returns per-channel peak, RMS, energy and correlation, including the maximum
+and RMS quantization residual. Source and archive files remain unchanged.
+
+```sh
+python -m sonumio.audio_core.hpss_bundle_cli hpss-audit \
+  --source original.wav --source-sha256 <original_wav_sha256> \
+  --archive separated.zip --archive-sha256 <archive_sha256>
+```
+
+This audit measures **the sum of the two quantized stem WAVs**, not the
+unquantized STFT reconstruction tested by the internal DSP regression suite.
+Small residuals due to each WAV's independent integer quantization and seeded
+dither are expected. The report does not label a signal as high-quality music
+or assert reliable instrument identity. Both-silent channel correlation is
+conventionally 1; a one-sided silent channel's correlation is 0.

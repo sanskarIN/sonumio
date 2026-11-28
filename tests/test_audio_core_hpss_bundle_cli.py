@@ -146,3 +146,48 @@ def test_verify_missing_archive_fails_without_traceback(tmp_path, capsys):
     stdout, stderr = capsys.readouterr()
     assert stdout == ""
     assert "Sonumio HPSS:" in stderr
+
+
+def test_audit_compares_original_verified_wav_without_writing(tmp_path, capsys):
+    source, pin = recording(tmp_path)
+    output = tmp_path / "stems.zip"
+    assert standalone_main(args(source, output)) == 0
+    capsys.readouterr()
+    package_pin = hashlib.sha256(output.read_bytes()).hexdigest()
+    cmd = ["hpss-audit", "--source", str(source),
+           "--source-sha256", pin, "--archive", str(output),
+           "--archive-sha256", package_pin]
+    assert standalone_main(cmd) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["input_source_sha256"] == pin
+    assert receipt["analysis"]["source_matches_pinned_digest"] is True
+    assert receipt["analysis"]["channels"] == 1
+    assert receipt["analysis"]["total_error_rms"] < .001
+    assert receipt["analysis"]["worst_channel_correlation"] > .999
+    assert receipt["files_extracted"] == 0
+    assert receipt["audio_written"] is False
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["stems.zip", "voice.wav"]
+    assert sonumio_main(cmd) == 0
+    assert json.loads(capsys.readouterr().out) == receipt
+
+
+def test_audit_rejects_invalid_source_digest(tmp_path, capsys):
+    source, _ = recording(tmp_path)
+    output = tmp_path / "stems.zip"
+    assert standalone_main(args(source, output)) == 0
+    capsys.readouterr()
+    assert standalone_main(["hpss-audit", "--source", str(source),
+         "--source-sha256", "0"*64, "--archive", str(output)]) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_audit_rejects_wrong_zip_digest_without_extraction(tmp_path, capsys):
+    source, pin = recording(tmp_path)
+    output = tmp_path / "stems.zip"
+    assert standalone_main(args(source, output)) == 0
+    capsys.readouterr()
+    assert standalone_main(["hpss-audit", "--source", str(source),
+         "--source-sha256", pin, "--archive", str(output),
+         "--archive-sha256", "0"*64]) == 2
+    assert capsys.readouterr().out == ""
+    assert len(list(tmp_path.iterdir())) == 2
