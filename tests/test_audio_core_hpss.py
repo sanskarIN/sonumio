@@ -15,9 +15,11 @@ def mixture(*, rate=16000, frames=8192, channels=1):
     n = np.arange(frames)
     sinusoid = .14 * np.sin(2 * np.pi * 400 * n / rate)
     transient = np.zeros(frames)
-    transient[1700] = .8
-    transient[3700] = -.65
-    transient[5700] = .9
+    # Scale impulses to every tested recording length. Fixed absolute
+    # indices made the 129/512/2048-frame boundary cases fail before
+    # exercising the separator; keep all three signed impulses distinct.
+    for position, amplitude in zip((.21, .45, .69), (.8, -.65, .9)):
+        transient[round((frames - 1) * position)] = amplitude
     wave = (sinusoid + transient).astype(np.float32)
     return make_buffer(np.tile(wave, (channels, 1)), rate)
 
@@ -195,3 +197,36 @@ def test_invalid_soft_mask_input_fails_closed():
         _mask_from_estimates(valid, valid.astype(np.float32), options)
     with pytest.raises(AudioContractError):
         _mask_from_estimates(valid, np.full_like(valid, np.nan), options)
+
+@pytest.mark.parametrize("frames", [129, 512, 2048, 8192])
+def test_reference_transients_exist_at_every_supported_fixture_length(frames):
+    """The test fixture must exercise mixed harmonic and transient audio."""
+    source = mixture(frames=frames)
+    assert source.frames == frames
+    assert source.channels == 1
+    n = np.arange(frames)
+    expected_harmonic = .14 * np.sin(2 * np.pi * 400 * n / 16000)
+    residual = source.samples[0].astype(np.float64) - expected_harmonic
+    positions = [round((frames - 1) * fraction) for fraction in (.21, .45, .69)]
+    assert len(set(positions)) == 3
+    np.testing.assert_allclose(
+        residual[positions], (.8, -.65, .9), rtol=0, atol=1e-7,
+    )
+    assert np.count_nonzero(np.abs(residual) > .25) == 3
+
+
+@pytest.mark.parametrize("frames", [129, 256, 512, 1024])
+def test_short_recordings_remain_reconstructable_with_impulses(frames):
+    """Regression for very short waveform pads and spectral boundary bins."""
+    source = mixture(frames=frames, channels=2)
+    before = source.samples.copy()
+    result = split_harmonic_percussive(source, plan())
+    np.testing.assert_array_equal(source.samples, before)
+    np.testing.assert_allclose(
+        result.harmonic.samples.astype(np.float64)
+        + result.percussive.samples.astype(np.float64),
+        source.samples, rtol=0, atol=3e-6,
+    )
+    assert np.isfinite(result.harmonic.samples).all()
+    assert np.isfinite(result.percussive.samples).all()
+    assert result.stats.frames == frames
