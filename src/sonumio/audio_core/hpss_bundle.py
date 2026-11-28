@@ -230,7 +230,7 @@ def _validate_manifest(data: object, *, harmonic: bytes, percussive: bytes) -> d
         strict_sha256(row["sha256"])
         if row["sha256"] != _digest(wav):
             raise AudioIntegrityError("HPSS member WAV digest mismatch")
-        info = inspect_wav_bytes(wav)
+        info, _ = inspect_wav_bytes(wav)
         if (info.sample_rate != data["sample_rate"]
                 or info.channels != data["channels"]
                 or info.frames != data["frames"]
