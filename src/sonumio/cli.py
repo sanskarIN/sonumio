@@ -179,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_wavetable_command(args)
     if args.command == "room-response":
         return run_room_command(args)
-    if args.command in ("hpss-export", "hpss-verify"):
+    if args.command in ("hpss-export", "hpss-verify", "hpss-audit"):
         return run_hpss_bundle_command(args)
     if args.command == "spatial-scene":
         return run_spatial_command(args)

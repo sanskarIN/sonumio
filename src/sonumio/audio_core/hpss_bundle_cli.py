@@ -46,7 +46,16 @@ def register_hpss_bundle_commands(sub):
     )
     inspect.add_argument("--source", type=Path, required=True)
     inspect.add_argument("--expected-sha256")
-    return generate, inspect
+    audit = sub.add_parser(
+        "hpss-audit", help="Compare verified stems with an independently pinned source WAV"
+    )
+    audit.add_argument("--source", type=Path, required=True,
+                       help="Original decoded PCM WAV")
+    audit.add_argument("--source-sha256", help="Exact original source WAV digest")
+    audit.add_argument("--archive", type=Path, required=True)
+    audit.add_argument("--archive-sha256", help="Exact original HPSS ZIP digest")
+    audit.add_argument("--packet-frames", type=int, default=8192)
+    return generate, inspect, audit
 
 
 def _export(args):
@@ -108,12 +117,43 @@ def _verify(args):
     }
 
 
+def _audit(args):
+    from .asset_archive import _snapshot
+    from .wave_snapshot import read_verified_pcm
+    from .room_response_io import ensure_distinct
+    from .hpss_reconstruction import audit_hpss_reconstruction
+    ensure_distinct(args.source, args.archive)
+    if args.source_sha256 is not None:
+        strict_sha256(args.source_sha256)
+    if args.archive_sha256 is not None:
+        strict_sha256(args.archive_sha256)
+    original = read_verified_pcm(
+        args.source, expected_sha256=args.source_sha256,
+        packet_frames=args.packet_frames,
+    )
+    package = _snapshot(args.archive, MAX_PACKAGE_BYTES)
+    result = audit_hpss_reconstruction(
+        package, original.audio, expected_archive_sha256=args.archive_sha256,
+    )
+    return {
+        "protocol": "sonumio-hpss-audit-cli-v1",
+        "input_source_sha256": original.sha256,
+        "analysis": result.as_dict(),
+        "files_extracted": 0,
+        "audio_written": False,
+        "trained_model_inference": False,
+        "remote_publication": False,
+    }
+
+
 def run_hpss_bundle_command(args) -> int:
     try:
         if args.command == "hpss-export":
             result = _export(args)
         elif args.command == "hpss-verify":
             result = _verify(args)
+        elif args.command == "hpss-audit":
+            result = _audit(args)
         else:
             raise AudioContractError("Unknown HPSS command")
         output = json.dumps(result, sort_keys=True, allow_nan=False)
