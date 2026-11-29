@@ -177,3 +177,65 @@ def test_strict_batch_json(batch_setup, change):
     change(root)
     with pytest.raises(ERRORS):
         parse_mix_batch(json.dumps(root).encode())
+
+
+def test_rejected_baseline_never_reaches_wav_encoder(batch_setup, monkeypatch):
+    from sonumio.audio_core import sample_bank_mixer_wav as module
+    batch, stems = batch_setup
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Rejected baseline reached WAV encoding")
+
+    monkeypatch.setattr(module, "encode_stem", forbidden)
+    failed = replace(batch, baseline_quality=MixQualityGate(max_peak=.1))
+    with pytest.raises(ERRORS, match="baseline failed sample peak"):
+        render_mix_batch(failed, stems)
+
+
+def test_rejected_variant_never_encodes_or_renders_following_variant(batch_setup, monkeypatch):
+    from sonumio.audio_core import sample_bank_mixer_wav as module
+    batch, stems = batch_setup
+    encoded = []
+    rendered = []
+    original_encoder = module.encode_stem
+    original_renderer = module.render_mix
+
+    def record_encoder(audio, settings):
+        encoded.append(float(np.max(np.abs(audio.samples))))
+        return original_encoder(audio, settings)
+
+    def record_renderer(plan, inputs, **kwargs):
+        rendered.append(plan.buses[0].control.gain)
+        return original_renderer(plan, inputs, **kwargs)
+
+    monkeypatch.setattr(module, "encode_stem", record_encoder)
+    monkeypatch.setattr(module, "render_mix", record_renderer)
+    failed = replace(batch, variants=(
+        variant(batch.base, "a-reject", 4, quality=MixQualityGate(max_peak=.9)),
+        variant(batch.base, "z-later", .5),
+    ))
+    with pytest.raises(ERRORS, match="a-reject failed sample peak"):
+        render_mix_batch(failed, stems)
+    assert encoded == [.375]
+    assert rendered == [1, 4]
+
+
+def test_quality_gate_boundaries_are_inclusive_and_use_float_render(batch_setup):
+    batch, stems = batch_setup
+    baseline = render_mix_batch(batch, stems).outputs[0]
+    stats = baseline.receipt["render"]
+    gate = MixQualityGate(max_peak=stats["output_peak"],
+                          min_rms=stats["output_rms"],
+                          max_rms=stats["output_rms"])
+    result = render_mix_batch(replace(batch, baseline_quality=gate), stems)
+    assert result.outputs[0].wav == baseline.wav
+    gate.check(BASELINE, baseline.receipt)
+    gate.check_render(BASELINE, stats)
+
+
+def test_gate_reports_rms_before_output_digest_mismatch(batch_setup):
+    batch, stems = batch_setup
+    failed = replace(batch, baseline_quality=MixQualityGate(min_rms=.9),
+                     expected_baseline_wav_sha256="0"*64)
+    with pytest.raises(ERRORS, match="baseline failed RMS"):
+        render_mix_batch(failed, stems)

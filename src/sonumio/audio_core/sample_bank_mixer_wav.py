@@ -137,6 +137,17 @@ class MixProjectRender:
 def render_mix_project(loaded: LoadedMixProject, *,
                        expected_output_pcm_sha256=None,
                        expected_wav_sha256=None) -> MixProjectRender:
+    return _render_mix_project(
+        loaded, expected_output_pcm_sha256=expected_output_pcm_sha256,
+        expected_wav_sha256=expected_wav_sha256,
+    )
+
+
+def _render_mix_project(loaded: LoadedMixProject, *,
+                        expected_output_pcm_sha256=None,
+                        expected_wav_sha256=None,
+                        check_render=None) -> MixProjectRender:
+    """Check optional sample-domain constraints before allocating encoded WAV."""
     if type(loaded) is not LoadedMixProject:
         raise SequenceError("Expected loaded mix project")
     if expected_wav_sha256 is not None:
@@ -145,6 +156,9 @@ def render_mix_project(loaded: LoadedMixProject, *,
         loaded.plan, loaded.inputs,
         expected_output_pcm_sha256=expected_output_pcm_sha256,
     )
+    render_receipt = result.receipt()
+    if check_render is not None:
+        check_render(render_receipt)
     encoded = encode_stem(result.audio, loaded.plan.format.settings())
     if len(encoded.wav) > MAX_OUTPUT_WAV_BYTES:
         raise SequenceLimitError("Remix WAV exceeds output byte budget")
@@ -153,7 +167,7 @@ def render_mix_project(loaded: LoadedMixProject, *,
     return MixProjectRender(encoded.wav, _receipt({
         "schema": "sonumio-sample-bank-mix-export-v1",
         **_provenance(loaded),
-        "render": result.receipt(),
+        "render": render_receipt,
         "encoding": encoded.record,
         "wav_sha256": digest,
         "wav_bytes": len(encoded.wav),

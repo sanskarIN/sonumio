@@ -18,7 +18,7 @@ from .sample_bank_mix_analysis import _correlation, _rms
 from .sample_bank_mix_edit import MixEdit, apply_mix_edit, encode_mix_edit, parse_mix_edit
 from .sample_bank_mixer import MixPlan, compile_mix
 from .sample_bank_mixer_io import encode_mix_plan, mix_plan_sha256, parse_mix_plan
-from .sample_bank_mixer_wav import LoadedMixProject, render_mix_project
+from .sample_bank_mixer_wav import LoadedMixProject, _render_mix_project
 from .sample_bank_project import MAX_OUTPUT_WAV_BYTES
 from .sample_bank_stem_archive import VerifiedStemArchive
 from .sample_sequence import (
@@ -61,7 +61,10 @@ class MixQualityGate:
                 "max_rms": self.max_rms}
 
     def check(self, name, receipt):
-        stats = receipt["render"]
+        self.check_render(name, receipt["render"])
+
+    def check_render(self, name, stats):
+        """Validate the unquantized render receipt before WAV encoding."""
         if stats["output_peak"] > self.max_peak:
             raise SequenceError(f"Mix {name} failed sample peak quality gate")
         if not self.min_rms <= stats["output_rms"] <= self.max_rms:
@@ -309,8 +312,10 @@ def render_mix_batch(batch: MixBatch, archive: VerifiedStemArchive) -> BatchRend
     total = 0
     for item in compiled.variants:
         loaded = LoadedMixProject(item.plan, archive, mix_plan_sha256(item.plan))
-        result = render_mix_project(loaded, expected_wav_sha256=item.expected_wav_sha256)
-        item.quality.check(item.id, result.receipt)
+        result = _render_mix_project(
+            loaded, expected_wav_sha256=item.expected_wav_sha256,
+            check_render=lambda stats: item.quality.check_render(item.id, stats),
+        )
         total += len(result.wav)
         if total > MAX_BATCH_WAV_BYTES:
             raise SequenceLimitError("Rendered batch exceeds aggregate WAV byte budget")
