@@ -196,7 +196,7 @@ def encode_stem(audio: AudioBuffer, settings: QuantizationSettings, *,
     if source_id is not None:
         identifier(source_id, "stem source ID")
     if settings.headroom_db != 0:
-        raise SequenceError("Stem export must not hide gain changes in quantization")
+        raise SequenceError("Stem export requires zero headroom_db; apply gain explicitly before quantization")
     if _peak(audio) > 1:
         raise SequenceError("Stem exceeds normalized PCM range; lower source or master gain")
     wav = encode_wav_bytes(audio, settings=settings)
