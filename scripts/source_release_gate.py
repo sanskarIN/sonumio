@@ -357,9 +357,11 @@ def _smoke_archive(archive: Path, work: Path, candidate: SourceCandidate) -> dic
     if os.name == "nt":
         python = venv_dir / "Scripts" / "python.exe"
         console = venv_dir / "Scripts" / "sonumio.exe"
+        bank_console = venv_dir / "Scripts" / "sonumio-sample-bank.exe"
     else:
         python = venv_dir / "bin" / "python"
         console = venv_dir / "bin" / "sonumio"
+        bank_console = venv_dir / "bin" / "sonumio-sample-bank"
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["PYTHONNOUSERSITE"] = "1"
@@ -419,8 +421,12 @@ def _smoke_archive(archive: Path, work: Path, candidate: SourceCandidate) -> dic
     if (repeat != demo or repeated.read_bytes() != demo_path.read_bytes()):
         raise RuntimeError("Installed source procedural demo is not reproducible")
     sound_design = _smoke_sound_design(console, work, env, destination, digest)
+    bank_help = _run([str(bank_console), "--help"], cwd=work, env=env).stdout
+    if "mix-batch" not in bank_help or "prepare" not in bank_help:
+        raise RuntimeError("Installed sample-bank console entrypoint is incomplete")
+    sample_bank = _smoke_sample_bank(console, work, env)
     return {
-        **sound_design,
+        **sound_design, **sample_bank,
         "installed_version": reported, "source_install": "isolated non-editable",
         "generated_wav_frames": 12_000,
         "verified_wav_inspection": True, "verified_spectrum": True,
@@ -559,6 +565,169 @@ def _smoke_sound_design(console, work, env, source, source_digest):
         "sound_pack_sha256": created["archive_sha256"],
         "selected_wav_sha256": selected_digest, "sound_pack_replayed_assets": 2,
         "verified_installed_sound_design": True,
+    }
+
+
+def _sample_bank_pcm_oracle(path: Path, *, active_samples: int, amplitude: int):
+    """Check installed WAV bytes with stdlib, independently of audio-core DSP."""
+    with wave.open(str(path), "rb") as source:
+        if (source.getframerate(), source.getnchannels(), source.getsampwidth(),
+                source.getnframes(), source.getcomptype()) != (8000, 1, 2, 4000, "NONE"):
+            raise RuntimeError("Installed sample-bank PCM geometry mismatch")
+        payload = source.readframes(4000)
+    expected = amplitude.to_bytes(2, "little", signed=True) * active_samples
+    expected += b"\x00\x00" * (4000 - active_samples)
+    if payload != expected:
+        raise RuntimeError("Installed sample-bank PCM differs from independent oracle")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _smoke_sample_bank(console, work, env):
+    """Verify prepare -> render -> archive -> stems -> remix -> batch on installed source."""
+    def run(*args):
+        return json.loads(_run([str(console), "sample-bank", *map(str, args)],
+                               cwd=work, env=env).stdout)
+
+    def document(path, record):
+        raw = (json.dumps(record, ensure_ascii=True, allow_nan=False, sort_keys=True,
+                          separators=(",", ":")) + "\n").encode("ascii")
+        path.write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    # Use known signed 16-bit PCM, not output from the engine under test.
+    source_paths = {}
+    source_flags = []
+    capture_flags = []
+    for key, amplitude in (("a", 8192), ("b", 4096)):
+        path = work / f"sample-bank-{key}.wav"
+        with wave.open(str(path), "wb") as stream:
+            stream.setnchannels(1)
+            stream.setsampwidth(2)
+            stream.setframerate(8000)
+            stream.writeframes(amplitude.to_bytes(2, "little", signed=True) * 100)
+        source_paths[key] = path
+        source_flags.extend(("--source", f"{key}={path}"))
+        capture_flags.extend(("--expected-source",
+                              f"{key}={hashlib.sha256(path.read_bytes()).hexdigest()}"))
+    arrangement = work / "sample-bank-arrangement.json"
+    arrangement_digest = document(arrangement, {
+        "schema": "sonumio-sample-sequence-v1",
+        "tempo": {"ticks_per_quarter": 480,
+                  "points": [{"tick": 0, "microseconds_per_quarter": 500000}]},
+        "end_tick": 480, "channels": 1, "gain": 1,
+        "patterns": [{"id": "p", "length_ticks": 480, "steps": [
+            {"id": "a", "tick": 0, "slice_index": 0, "fade_frames": 0},
+            {"id": "b", "tick": 0, "slice_index": 1, "fade_frames": 0},
+        ]}],
+        "placements": [{"id": "x", "pattern_id": "p", "start_tick": 0}],
+    })
+    project = work / "sample-bank-project.json"
+    publication = run("prepare", arrangement, *source_flags, *capture_flags,
+                      "--slice", "a:0:100", "--slice", "b:0:100",
+                      "--expected-arrangement-sha256", arrangement_digest,
+                      "--output-json", project)
+    project_digest = hashlib.sha256(project.read_bytes()).hexdigest()
+    if publication["document_sha256"] != project_digest or not publication["published"]:
+        raise RuntimeError("Installed atomic project publication mismatch")
+    prepared = json.loads(project.read_bytes())
+    for item in prepared["sources"]:
+        if (item["wav_sha256"] != hashlib.sha256(source_paths[item["id"]].read_bytes()).hexdigest()
+                or not re.fullmatch(r"[a-f0-9]{64}", item["pcm_sha256"])):
+            raise RuntimeError("Installed sample-bank source preparation mismatch")
+    inspected = run("project", "inspect", project, *source_flags,
+                    "--expected-project-sha256", project_digest)
+    if not inspected["source_audio_verified"] or inspected["audio_rendered"]:
+        raise RuntimeError("Installed sample-bank inspection provenance mismatch")
+    wav = work / "sample-bank-render.wav"
+    render = run("project", "render", project, wav, *source_flags,
+                 "--expected-project-sha256", project_digest,
+                 "--expected-schedule-sha256", inspected["schedule_sha256"])
+    wav_digest = _sample_bank_pcm_oracle(wav, active_samples=100, amplitude=12288)
+    if render["wav_sha256"] != wav_digest:
+        raise RuntimeError("Installed sample-bank render receipt mismatch")
+    replay = run("project", "verify", project, wav, *source_flags,
+                 "--expected-wav-sha256", wav_digest)
+    if replay != render:
+        raise RuntimeError("Installed sample-bank WAV replay mismatch")
+
+    bundle = work / "sample-bank-project.zip"
+    created = run("archive", "create", project, bundle, *source_flags)
+    verified = run("archive", "verify", bundle, "--expected-archive-sha256",
+                   created["archive_sha256"])
+    if (created != verified or not verified["replay_verified"]
+            or verified["receipt"] != render
+            or hashlib.sha256(bundle.read_bytes()).hexdigest() != created["archive_sha256"]):
+        raise RuntimeError("Installed sample-bank project ZIP replay mismatch")
+
+    stems = work / "sample-bank-stems.zip"
+    captured = run("stems", "create", project, stems, *source_flags)
+    structural = run("stems", "verify", stems, "--expected-archive-sha256",
+                     captured["archive_sha256"])
+    if (structural["original_source_replay_verified"]
+            or not structural["member_pcm_verified"] or structural["stem_count"] != 2):
+        raise RuntimeError("Installed stem structural provenance mismatch")
+    replayed = run("stems", "verify", stems, "--project", project, *source_flags,
+                   "--expected-archive-sha256", captured["archive_sha256"])
+    if captured != replayed or not replayed["original_source_replay_verified"]:
+        raise RuntimeError("Installed sample-bank original source replay mismatch")
+
+    mix_path = work / "sample-bank-mix.json"
+    template = run("mix", "template", stems, "--expected-archive-sha256",
+                   captured["archive_sha256"], "--output-json", mix_path)
+    mix_digest = hashlib.sha256(mix_path.read_bytes()).hexdigest()
+    if not template["published"] or template["document_sha256"] != mix_digest:
+        raise RuntimeError("Installed atomic mixer template publication mismatch")
+    mix = json.loads(mix_path.read_bytes())
+    remix_path = work / "sample-bank-remix.wav"
+    remix = run("mix", "render", mix_path, stems, remix_path,
+                "--expected-plan-bytes-sha256", mix_digest)
+    remix_digest = _sample_bank_pcm_oracle(remix_path, active_samples=100, amplitude=12288)
+    if remix["wav_sha256"] != remix_digest or remix["original_source_replay_verified"]:
+        raise RuntimeError("Installed remix provenance or digest mismatch")
+    if run("mix", "verify", mix_path, stems, remix_path,
+           "--expected-wav-sha256", remix_digest) != remix:
+        raise RuntimeError("Installed remix replay mismatch")
+    analysis = run("mix-analysis", mix_path, stems, "--window-frames", 100)
+    if (analysis["measurement"]["totals"]["peak"] != .375
+            or analysis["archived_master_comparison"]["totals"]["difference_peak"] != 0
+            or analysis["stems"]["peak_simultaneous_stems"] != 2):
+        raise RuntimeError("Installed remix numerical analysis mismatch")
+
+    batch_path = work / "sample-bank-batch.json"
+    document(batch_path, {
+        "schema": "sonumio-sample-bank-mix-batch-v1",
+        "base": mix,
+        "variants": [{"id": "quiet", "edit": {
+            "schema": "sonumio-sample-bank-mix-edit-v1",
+            "base_mix_sha256": remix["plan_sha256"],
+            "commands": [{"op": "control", "kind": "bus", "id": "master",
+                          "control": {"gain": .5}}],
+        }}],
+    })
+    batch_archive = work / "sample-bank-batch.zip"
+    batch = run("mix-batch", "create", batch_path, stems, batch_archive)
+    if run("mix-batch", "verify", stems, batch_archive,
+           "--expected-archive-sha256", batch["archive_sha256"]) != batch:
+        raise RuntimeError("Installed alternate-mix batch replay mismatch")
+    with zipfile.ZipFile(batch_archive) as archive:
+        if archive.namelist() != ["batch.json", "mixes/baseline.wav", "mixes/quiet.wav",
+                                 "receipt.json"]:
+            raise RuntimeError("Installed alternate-mix archive member mismatch")
+        if archive.read("mixes/baseline.wav") != remix_path.read_bytes():
+            raise RuntimeError("Installed batch baseline differs from standalone remix")
+        quiet = work / "sample-bank-quiet.wav"
+        quiet.write_bytes(archive.read("mixes/quiet.wav"))
+    quiet_digest = _sample_bank_pcm_oracle(quiet, active_samples=100, amplitude=6144)
+    if not batch["independent_mix_replay_verified"] or batch["signature_verified"]:
+        raise RuntimeError("Installed batch verification provenance mismatch")
+    return {
+        "verified_installed_sample_bank": True,
+        "sample_bank_render_sha256": wav_digest,
+        "sample_bank_archive_sha256": created["archive_sha256"],
+        "sample_bank_stems_sha256": captured["archive_sha256"],
+        "sample_bank_remix_sha256": remix_digest,
+        "sample_bank_batch_sha256": batch["archive_sha256"],
+        "sample_bank_quiet_sha256": quiet_digest,
     }
 
 
