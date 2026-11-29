@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .errors import AudioContractError
+from .sample_bank_json_output import add_json_output, finish_json_output
 from .sample_bank_mixer_wav import (
     export_mix_project, inspect_mix_project, load_mix_project,
     template_mix_plan, verify_mix_project_wav,
@@ -31,6 +32,7 @@ def main(argv=None):
     template.add_argument("--expected-archive-sha256")
     template.add_argument("--bits", type=int, choices=(8, 16, 24, 32))
     template.add_argument("--dither-seed", type=int)
+    add_json_output(template)
     for name in ("inspect", "render", "verify"):
         command = commands.add_parser(name)
         command.add_argument("plan", type=Path)
@@ -55,6 +57,7 @@ def main(argv=None):
                 args.archive, expected_archive_sha256=args.expected_archive_sha256,
                 format=fmt,
             )
+            output = finish_json_output(args, output, inputs=(args.archive,))
         elif args.command == "inspect":
             loaded = load_mix_project(args.plan, args.archive, **_pins(args))
             output = canonical_bytes(inspect_mix_project(loaded))

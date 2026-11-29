@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .errors import AudioContractError
+from .sample_bank_json_output import add_json_output, finish_json_output
 from .sample_bank_prepare import capture_sources, parse_capture_slots, prepare_bank_file
 from .sample_bank_project import ExportFormat
 from .sample_bank_project_cli import parse_bindings
@@ -26,6 +27,7 @@ def main(argv=None):
     parser.add_argument("--dither-seed", type=int)
     parser.add_argument("--packet-frames", type=int, default=8192)
     parser.add_argument("--receipt", action="store_true")
+    add_json_output(parser)
     args = parser.parse_args(argv)
     try:
         sources = capture_sources(parse_bindings(args.source), gains=args.gain,
@@ -36,6 +38,8 @@ def main(argv=None):
             format=ExportFormat(args.bits, args.dither_seed), packet_frames=args.packet_frames,
         )
         output = canonical_bytes(result.receipt()) if args.receipt else result.document
+        output = finish_json_output(args, output,
+                                    inputs=(args.arrangement, *(source.path for source in sources)))
     except (SequenceError, AudioContractError, OSError) as exc:
         print(f"sample-bank-prepare: {exc}", file=sys.stderr)
         return 2

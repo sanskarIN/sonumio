@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .errors import AudioContractError
+from .sample_bank_json_output import add_json_output, finish_json_output
 from .sample_bank_mix_collaboration import compare_mix_plans, merge_mix_plans
 from .sample_bank_mixer_io import encode_mix_plan, parse_mix_plan
 from .sample_sequence import SequenceError
@@ -29,6 +30,8 @@ def main(argv=None):
         merge.add_argument(f"--expected-{name}-sha256")
     merge.add_argument("--expected-result-sha256")
     merge.add_argument("--receipt", action="store_true")
+    add_json_output(diff)
+    add_json_output(merge)
     args = parser.parse_args(argv)
     try:
         status = 0
@@ -47,6 +50,12 @@ def main(argv=None):
                 status = 3
             else:
                 output = canonical_bytes(result.receipt) if args.receipt else encode_mix_plan(result.plan)
+        if status == 0:
+            inputs = ((args.before, args.after) if args.command == "diff"
+                      else (args.base, args.left, args.right))
+            output = finish_json_output(args, output, inputs=inputs)
+        elif args.output_json is not None:
+            print("Merge conflicts; no output document published", file=sys.stderr)
     except (SequenceError, AudioContractError, OSError) as exc:
         print(f"sample-bank-mix-collaboration: {exc}", file=sys.stderr)
         return 2

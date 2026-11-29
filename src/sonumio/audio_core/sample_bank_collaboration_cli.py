@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .errors import AudioContractError
+from .sample_bank_json_output import add_json_output, finish_json_output
 from .sample_bank_collaboration import compare_projects, merge_projects
 from .sample_bank_project import encode_project, parse_project
 from .sample_sequence import SequenceError
@@ -32,6 +33,8 @@ def main(argv=None):
         merge.add_argument(f"--expected-{name}-sha256")
     merge.add_argument("--project-only", action="store_true",
                        help="Emit a merged project only on a clean merge")
+    add_json_output(diff)
+    add_json_output(merge)
     args = parser.parse_args(argv)
     try:
         status = 0
@@ -50,6 +53,12 @@ def main(argv=None):
                     print("sample-bank-merge: conflicts; no project produced", file=sys.stderr)
                     return status
             output = encode_project(result.project) if args.project_only else canonical_bytes(result.report)
+        if status == 0:
+            inputs = ((args.before, args.after) if args.command == "diff"
+                      else (args.base, args.left, args.right))
+            output = finish_json_output(args, output, inputs=inputs)
+        elif args.output_json is not None:
+            print("Merge conflicts; no output document published", file=sys.stderr)
     except (SequenceError, AudioContractError, OSError) as exc:
         print(f"sample-bank-collaboration: {exc}", file=sys.stderr)
         return 2

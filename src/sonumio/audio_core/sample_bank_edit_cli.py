@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .errors import AudioContractError
+from .sample_bank_json_output import add_json_output, finish_json_output
 from .sample_bank_edit import MAX_EDIT_BYTES, apply_transaction, parse_transaction
 from .sample_bank_project import encode_project, parse_project
 from .sample_sequence import SequenceError, SequenceLimitError
@@ -20,7 +21,8 @@ def main(argv=None):
     parser.add_argument("--expected-project-bytes-sha256")
     parser.add_argument("--expected-transaction-bytes-sha256")
     parser.add_argument("--project-only", action="store_true",
-                        help="Emit the edited project instead of its receipt; no files are changed")
+                        help="Emit the edited project instead of its receipt")
+    add_json_output(parser)
     args = parser.parse_args(argv)
     try:
         raw, _ = read_plan_bytes(args.project, expected_sha256=args.expected_project_bytes_sha256)
@@ -29,6 +31,7 @@ def main(argv=None):
             raise SequenceLimitError("Transaction exceeds edit byte limit")
         result = apply_transaction(parse_project(raw), parse_transaction(edits))
         output = encode_project(result.project) if args.project_only else canonical_bytes(result.report)
+        output = finish_json_output(args, output, inputs=(args.project, args.transaction))
     except (SequenceError, AudioContractError, OSError) as exc:
         print(f"sample-bank-edit: {exc}", file=sys.stderr)
         return 2

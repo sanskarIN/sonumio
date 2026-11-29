@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .errors import AudioContractError
+from .sample_bank_json_output import add_json_output, finish_json_output
 from .sample_bank_mix_automation import compile_tick_automation, parse_tick_automation
 from .sample_bank_mix_edit import apply_mix_edit, parse_mix_edit
 from .sample_bank_mixer_io import encode_mix_plan, parse_mix_plan, mix_plan_sha256
@@ -25,6 +26,7 @@ def main(argv=None):
         command.add_argument("--expected-document-bytes-sha256")
         command.add_argument("--expected-result-sha256")
         command.add_argument("--receipt", action="store_true")
+        add_json_output(command)
         if name == "automation":
             command.add_argument("--overwrite-curves", action="store_true")
     args = parser.parse_args(argv)
@@ -43,6 +45,7 @@ def main(argv=None):
             ):
                 raise SequenceError("Compiled automation result SHA-256 mismatch")
         output = canonical_bytes(result.receipt()) if args.receipt else encode_mix_plan(result.plan)
+        output = finish_json_output(args, output, inputs=(args.plan, args.document))
     except (SequenceError, AudioContractError, OSError) as exc:
         print(f"sample-bank-mix-edit: {exc}", file=sys.stderr)
         return 2
