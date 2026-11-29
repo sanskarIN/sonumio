@@ -34,6 +34,10 @@ from .music_midi_cli import register_midi_commands, run_midi_command
 from .music_score_patch_cli import COMMANDS as SCORE_PATCH_COMMANDS, register_score_patch_commands, run_score_patch_command
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "sample-bank":
+        from .sample_bank_cli import main as sample_bank_main
+        return sample_bank_main(argv[1:])
     parser = argparse.ArgumentParser(prog="sonumio", description="Imagine it. Hear it.")
     parser.add_argument("--version", action="version", version=f"sonumio {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -157,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     register_blockwise_music_command(sub)
     register_midi_commands(sub)
     register_score_patch_commands(sub)
+    sub.add_parser("sample-bank", help="Prepare, sequence, mix and verify local sample projects")
     sub.add_parser("models", help="Inspect provenance and weights licenses")
     serve = sub.add_parser("serve", help="Start a local REST API")
     serve.add_argument("--port", type=int, default=8000)
