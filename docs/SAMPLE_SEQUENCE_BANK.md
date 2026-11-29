@@ -3,7 +3,8 @@
 These opt-in development modules extend the existing non-destructive PCM
 sampler. They are local, offline DSP utilities, not a trained model, real-time
 DAW, MIDI importer, pitch-preserving stretcher, or license-verification system.
-No new dependency, network service or application entrypoint is required.
+No new dependency or network service is required. The installed command family
+is available as `sonumio sample-bank` or `sonumio-sample-bank`.
 
 ## Compile a pattern arrangement
 
@@ -131,3 +132,52 @@ python -m pytest -q
 
 The source-only feature is additive. Full repository CI is required before
 release or merge. No generated audio or model weights are included.
+
+## Installed offline workflow
+
+Use an arrangement document, two locally authorized canonical PCM WAVs
+sharing one sample rate, and explicit half-open slice coordinates. These
+commands use the existing example arrangement; the two source files must
+contain at least 400 and 300 frames respectively. Replace their names with
+your actual files.
+
+```sh
+sonumio sample-bank prepare examples/sample_sequence_plan.json --source first=first.wav --source second=second.wav --slice first:0:400 --slice second:0:300 > project.json
+sonumio sample-bank project inspect project.json --source first=first.wav --source second=second.wav
+sonumio sample-bank project render project.json mix.wav --source first=first.wav --source second=second.wav
+sonumio sample-bank project verify project.json mix.wav --source first=first.wav --source second=second.wav
+sonumio sample-bank archive create project.json project.zip --source first=first.wav --source second=second.wav
+sonumio sample-bank archive verify project.zip
+sonumio sample-bank stems create project.json stems.zip --source first=first.wav --source second=second.wav
+sonumio sample-bank mix template stems.zip > remix.json
+sonumio sample-bank mix render remix.json stems.zip remix.wav
+sonumio sample-bank mix-analysis remix.json stems.zip
+```
+
+On Windows PowerShell, use a shell that preserves UTF-8 stdout redirection
+(e.g. PowerShell 7 or cmd); Windows PowerShell 5.1's default UTF-16 output
+is not accepted as UTF-8 JSON. Always redirect to a new, distinct document,
+not an input path. The shell opens a redirection target before the program
+can validate its arguments. WAV and ZIP publication instead uses Sonumio's
+own atomic no-clobber path and explicit overwrite flags.
+
+Preparation verifies both encoded WAV bytes and decoded PCM, derives the
+common rate from actual source geometry, and compiles the schedule without
+rendering. It never serializes source filesystem paths. Pass
+`--expected-source ID=SHA256` to require a trusted WAV digest,
+`--gain ID=VALUE` for an explicit source gain, and
+`--receipt` to emit inspection evidence instead of project JSON.
+
+A complete project ZIP contains source audio, project and mix; its replay
+checks the actual sources. A stem ZIP contains quantized rendered stems
+and master, but does not include the original source library. Its structural
+verification is distinct from original source replay. A remix reads decoded
+stems rather than unquantized originals and may differ from the archived
+master even with unity sends. Mix analysis measures sample-domain peak,
+RMS and coherence, not perceptual loudness or true peak.
+
+Run `sonumio sample-bank --help` to see the remaining project and mixer edit,
+collaboration, musical-time automation and alternate-mix batch commands.
+The source release gate exercises an end-to-end workflow from clean
+non-editable source installations using an independent integer PCM oracle.
+No generated WAV or ZIP files are included in the committed source.
