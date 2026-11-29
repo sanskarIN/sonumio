@@ -123,16 +123,17 @@ def _encode_archive(project_bytes: bytes, sources: dict[str, bytes],
     return raw
 
 
-def _preflight_zip(raw: bytes):
+def _preflight_zip(raw: bytes, *, minimum=4, maximum=MAX_MEMBERS,
+                   max_bytes=MAX_ARCHIVE_BYTES):
     # A small directory cap prevents zipfile from allocating an enormous
     # member table even when a malicious end record lies about entry count.
-    if type(raw) is not bytes or not 22 <= len(raw) <= MAX_ARCHIVE_BYTES:
+    if type(raw) is not bytes or not 22 <= len(raw) <= max_bytes:
         raise SequenceLimitError("Expected bounded immutable archive bytes")
     signature, disk, directory_disk, disk_entries, entries, size, offset, comment = (
         struct.unpack("<4s4H2LH", raw[-22:])
     )
     if (signature != b"PK\x05\x06" or disk or directory_disk or comment
-            or disk_entries != entries or not 4 <= entries <= MAX_MEMBERS
+            or disk_entries != entries or not minimum <= entries <= maximum
             or not 1 <= size <= MAX_DIRECTORY_BYTES
             or offset + size != len(raw) - 22
             or raw[:4] != b"PK\x03\x04"):
