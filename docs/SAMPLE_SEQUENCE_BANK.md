@@ -142,24 +142,28 @@ contain at least 400 and 300 frames respectively. Replace their names with
 your actual files.
 
 ```sh
-sonumio sample-bank prepare examples/sample_sequence_plan.json --source first=first.wav --source second=second.wav --slice first:0:400 --slice second:0:300 > project.json
+sonumio sample-bank prepare examples/sample_sequence_plan.json --source first=first.wav --source second=second.wav --slice first:0:400 --slice second:0:300 --output-json project.json
 sonumio sample-bank project inspect project.json --source first=first.wav --source second=second.wav
 sonumio sample-bank project render project.json mix.wav --source first=first.wav --source second=second.wav
 sonumio sample-bank project verify project.json mix.wav --source first=first.wav --source second=second.wav
 sonumio sample-bank archive create project.json project.zip --source first=first.wav --source second=second.wav
 sonumio sample-bank archive verify project.zip
 sonumio sample-bank stems create project.json stems.zip --source first=first.wav --source second=second.wav
-sonumio sample-bank mix template stems.zip > remix.json
+sonumio sample-bank mix template stems.zip --output-json remix.json
 sonumio sample-bank mix render remix.json stems.zip remix.wav
 sonumio sample-bank mix-analysis remix.json stems.zip
 ```
 
-On Windows PowerShell, use a shell that preserves UTF-8 stdout redirection
-(e.g. PowerShell 7 or cmd); Windows PowerShell 5.1's default UTF-16 output
-is not accepted as UTF-8 JSON. Always redirect to a new, distinct document,
-not an input path. The shell opens a redirection target before the program
-can validate its arguments. WAV and ZIP publication instead uses Sonumio's
-own atomic no-clobber path and explicit overwrite flags.
+The `--output-json` option atomically publishes a UTF-8 document and emits
+a checksum receipt instead of the document on stdout. It supports an
+optional `--expected-output-sha256` pin, explicit `--overwrite` and
+`--create-parent`. Input paths and hard-link aliases cannot be overwritten.
+This avoids shell redirection encoding issues on Windows PowerShell 5.1
+and the risk of the shell truncating inputs before validation. The same
+options are available for project edits, mixer edits, mixer automation,
+and project/mixer collaboration. A conflicted merge never publishes a
+partial output. Without `--output-json`, the tools retain their original
+stdout JSON behavior.
 
 Preparation verifies both encoded WAV bytes and decoded PCM, derives the
 common rate from actual source geometry, and compiles the schedule without

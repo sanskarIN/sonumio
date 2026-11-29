@@ -357,9 +357,11 @@ def _smoke_archive(archive: Path, work: Path, candidate: SourceCandidate) -> dic
     if os.name == "nt":
         python = venv_dir / "Scripts" / "python.exe"
         console = venv_dir / "Scripts" / "sonumio.exe"
+        bank_console = venv_dir / "Scripts" / "sonumio-sample-bank.exe"
     else:
         python = venv_dir / "bin" / "python"
         console = venv_dir / "bin" / "sonumio"
+        bank_console = venv_dir / "bin" / "sonumio-sample-bank"
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["PYTHONNOUSERSITE"] = "1"
@@ -419,6 +421,9 @@ def _smoke_archive(archive: Path, work: Path, candidate: SourceCandidate) -> dic
     if (repeat != demo or repeated.read_bytes() != demo_path.read_bytes()):
         raise RuntimeError("Installed source procedural demo is not reproducible")
     sound_design = _smoke_sound_design(console, work, env, destination, digest)
+    bank_help = _run([str(bank_console), "--help"], cwd=work, env=env).stdout
+    if "mix-batch" not in bank_help or "prepare" not in bank_help:
+        raise RuntimeError("Installed sample-bank console entrypoint is incomplete")
     sample_bank = _smoke_sample_bank(console, work, env)
     return {
         **sound_design, **sample_bank,
@@ -617,10 +622,14 @@ def _smoke_sample_bank(console, work, env):
         "placements": [{"id": "x", "pattern_id": "p", "start_tick": 0}],
     })
     project = work / "sample-bank-project.json"
-    prepared = run("prepare", arrangement, *source_flags, *capture_flags,
-                   "--slice", "a:0:100", "--slice", "b:0:100",
-                   "--expected-arrangement-sha256", arrangement_digest)
-    project_digest = document(project, prepared)
+    publication = run("prepare", arrangement, *source_flags, *capture_flags,
+                      "--slice", "a:0:100", "--slice", "b:0:100",
+                      "--expected-arrangement-sha256", arrangement_digest,
+                      "--output-json", project)
+    project_digest = hashlib.sha256(project.read_bytes()).hexdigest()
+    if publication["document_sha256"] != project_digest or not publication["published"]:
+        raise RuntimeError("Installed atomic project publication mismatch")
+    prepared = json.loads(project.read_bytes())
     for item in prepared["sources"]:
         if (item["wav_sha256"] != hashlib.sha256(source_paths[item["id"]].read_bytes()).hexdigest()
                 or not re.fullmatch(r"[a-f0-9]{64}", item["pcm_sha256"])):
@@ -663,8 +672,12 @@ def _smoke_sample_bank(console, work, env):
         raise RuntimeError("Installed sample-bank original source replay mismatch")
 
     mix_path = work / "sample-bank-mix.json"
-    mix = run("mix", "template", stems, "--expected-archive-sha256", captured["archive_sha256"])
-    mix_digest = document(mix_path, mix)
+    template = run("mix", "template", stems, "--expected-archive-sha256",
+                   captured["archive_sha256"], "--output-json", mix_path)
+    mix_digest = hashlib.sha256(mix_path.read_bytes()).hexdigest()
+    if not template["published"] or template["document_sha256"] != mix_digest:
+        raise RuntimeError("Installed atomic mixer template publication mismatch")
+    mix = json.loads(mix_path.read_bytes())
     remix_path = work / "sample-bank-remix.wav"
     remix = run("mix", "render", mix_path, stems, remix_path,
                 "--expected-plan-bytes-sha256", mix_digest)
