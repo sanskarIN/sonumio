@@ -274,6 +274,12 @@ def _trigger_groups(bank: SampleBank, compiled: CompiledSequence):
 def render_bank(bank: SampleBank, arrangement: Arrangement, *,
                 pins: BankRenderPins | None = None) -> BankRenderResult:
     """Render one bank with globally checked work and source digest pins."""
+    return _render_bank(bank, arrangement, pins=pins)
+
+
+def _render_bank(bank: SampleBank, arrangement: Arrangement, *,
+                 pins: BankRenderPins | None = None, capture=None) -> BankRenderResult:
+    """Shared renderer; an internal bounded stem collector may retain each mix."""
     if pins is None:
         pins = BankRenderPins()
     if type(pins) is not BankRenderPins:
@@ -300,11 +306,14 @@ def render_bank(bank: SampleBank, arrangement: Arrangement, *,
         if rendered.report.trigger_count != len(events) or rendered.audio.frames != compiled.output_frames:
             raise RuntimeError("Bank source renderer returned unexpected geometry")
         output += rendered.audio.samples
-        reports.append(SourceMixReport(
+        report = SourceMixReport(
             source.id, len(events), rendered.report.peak_polyphony,
             rendered.report.output_peak, rendered.report.output_rms, digest_audio(rendered.audio),
-        ))
-        # Do not retain full per-source mixes after accumulating them.
+        )
+        reports.append(report)
+        if capture is not None:
+            capture(source.id, rendered.audio, report)
+        # Ordinary rendering does not retain full per-source mixes.
         del rendered
     if not np.isfinite(output).all() or np.max(np.abs(output)) > np.finfo(np.float32).max:
         raise SequenceLimitError("Bank mix exceeds finite float32 PCM range")
