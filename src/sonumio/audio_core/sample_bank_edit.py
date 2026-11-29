@@ -24,7 +24,7 @@ from .sample_sequence import (
 from .sample_sequence_edit import replace_step
 from .sample_sequence_io import (
     MAX_JSON_BYTES, _array, _bad_constant, _check_nesting, _object,
-    _pairs, _parse_int, arrangement_sha256, canonical_bytes,
+    _pairs, _parse_int, _parse_float, arrangement_sha256, canonical_bytes,
     schedule_sha256, validate_digest,
 )
 from .sample_slicer import SampleSlice
@@ -248,7 +248,8 @@ def _decode(raw: bytes):
     _check_nesting(raw)
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_constant=_bad_constant, parse_int=_parse_int)
+                          parse_constant=_bad_constant, parse_int=_parse_int,
+                          parse_float=_parse_float)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SequenceError("Malformed edit JSON") from exc
 

@@ -20,7 +20,7 @@ from .sample_bank_mixer_io import (
 from .sample_bank_project import ExportFormat
 from .sample_sequence import SequenceError, SequenceLimitError, identifier, integer
 from .sample_sequence_io import (
-    _array, _bad_constant, _check_nesting, _object, _pairs, _parse_int,
+    _array, _bad_constant, _check_nesting, _object, _pairs, _parse_int, _parse_float,
     canonical_bytes, validate_digest,
 )
 
@@ -47,7 +47,8 @@ def _read_root(raw):
     _check_nesting(raw)
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_constant=_bad_constant, parse_int=_parse_int)
+                          parse_constant=_bad_constant, parse_int=_parse_int,
+                          parse_float=_parse_float)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SequenceError("Malformed mixer edit JSON") from exc
 

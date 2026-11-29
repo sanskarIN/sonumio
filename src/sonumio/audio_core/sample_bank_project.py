@@ -29,7 +29,7 @@ from .sample_sequence import (
 from .sample_sequence_cli import read_plan_bytes
 from .sample_sequence_io import (
     MAX_JSON_BYTES, _array, _bad_constant, _check_nesting,
-    _object, _pairs, _parse_int, arrangement_record, arrangement_sha256,
+    _object, _pairs, _parse_int, _parse_float, arrangement_record, arrangement_sha256,
     canonical_bytes, parse_arrangement, validate_digest,
 )
 from .wave_snapshot import read_verified_pcm
@@ -133,7 +133,8 @@ def parse_project(data: bytes) -> BankProject:
     _check_nesting(data)
     try:
         raw = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs,
-                         parse_constant=_bad_constant, parse_int=_parse_int)
+                         parse_constant=_bad_constant, parse_int=_parse_int,
+                          parse_float=_parse_float)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SequenceError("Malformed project JSON") from exc
     root = _object(raw, ("schema", "sample_rate", "sources", "slices", "arrangement"),

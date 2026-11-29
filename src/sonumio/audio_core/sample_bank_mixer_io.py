@@ -17,7 +17,7 @@ from .sample_bank_mixer import (
 from .sample_bank_project import ExportFormat
 from .sample_sequence import SequenceError, SequenceLimitError
 from .sample_sequence_io import (
-    _array, _bad_constant, _check_nesting, _object, _pairs, _parse_int, canonical_bytes,
+    _array, _bad_constant, _check_nesting, _object, _pairs, _parse_int, _parse_float, canonical_bytes,
 )
 
 SCHEMA = "sonumio-sample-bank-mix-plan-v1"
@@ -143,7 +143,8 @@ def parse_mix_plan(raw):
     _check_nesting(raw)
     try:
         root = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_constant=_bad_constant, parse_int=_parse_int)
+                          parse_constant=_bad_constant, parse_int=_parse_int,
+                          parse_float=_parse_float)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SequenceError("Malformed mix plan JSON") from exc
     _object(root, ("schema", "sample_rate", "frames", "channels", "tracks", "buses"),

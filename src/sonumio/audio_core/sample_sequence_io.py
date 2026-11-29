@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import fields
 from hashlib import sha256
 import json
+from math import isfinite
 import re
 
 from .sample_sequence import (
@@ -41,6 +42,18 @@ def _parse_int(value):
     if len(value) > 21:
         raise SequenceError("JSON integer exceeds supported precision")
     return int(value)
+
+
+def _parse_float(value):
+    # json.loads accepts ordinary exponent syntax such as 1e999 even
+    # with parse_constant installed. Reject resulting infinities before
+    # validating schema or canonicalizing any nested document.
+    if len(value) > 128:
+        raise SequenceError("JSON float literal exceeds supported precision")
+    parsed = float(value)
+    if not isfinite(parsed):
+        raise SequenceError("Nonfinite JSON float")
+    return parsed
 
 
 def _check_nesting(data: bytes):
@@ -106,7 +119,8 @@ def parse_arrangement(data: bytes) -> Arrangement:
     _check_nesting(data)
     try:
         root = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_constant=_bad_constant, parse_int=_parse_int)
+                          parse_constant=_bad_constant, parse_int=_parse_int,
+                          parse_float=_parse_float)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SequenceError("Malformed UTF-8 JSON plan") from exc
     root = dict(_object(root, ("schema", "tempo", "end_tick", "patterns", "placements"),
@@ -148,8 +162,11 @@ def arrangement_record(arrangement: Arrangement) -> dict:
 
 
 def canonical_bytes(value: dict) -> bytes:
-    return (json.dumps(value, ensure_ascii=True, allow_nan=False, sort_keys=True,
-                       separators=(",", ":")) + "\n").encode("ascii")
+    try:
+        return (json.dumps(value, ensure_ascii=True, allow_nan=False, sort_keys=True,
+                           separators=(",", ":")) + "\n").encode("ascii")
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        raise SequenceError("Value cannot be encoded as finite canonical JSON") from exc
 
 
 def encode_arrangement(arrangement: Arrangement) -> bytes:
