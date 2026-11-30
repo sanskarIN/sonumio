@@ -140,7 +140,7 @@ def test_atomic_publication_and_overwrite(tmp_path):
 
 
 def test_failed_publication_cleans_temporary(tmp_path, monkeypatch):
-    from sonumio.audio_core import sample_sequence_bundle as module
+    from sonumio.audio_core import sample_archive_transport as module
     project, sources = project_fixture()
     def fail(*args):
         raise OSError("filesystem error")
