@@ -37,7 +37,7 @@ def test_occupancy_distinguishes_active_and_authored():
     assert report["active"]["overlap_frames"]==10
     assert report["active"]["peak_voices"]==2
     assert report["active"]["voice_frames"]==60
-    assert report["active"]["gaps"]==[{"start":0,"stop":10},{"start":60,"stop":100}]
+    assert report["active"]["gaps"]==({"start":0,"stop":10},{"start":60,"stop":100})
     assert report["tracks"]["b"]["coverage_frames"]==20
 
 
@@ -86,7 +86,7 @@ def test_aligned_delta_matches_independent_reference():
     y=after.prepare(ClipRenderOptions(plan.after_region)).render().audio.samples.astype(float)
     expected=y-x
     channel=first.master.channels[0]
-    assert channel.difference_rms==pytest.approx(np.sqrt(np.mean(expected**2)))
+    assert channel.delta_rms==pytest.approx(np.sqrt(np.mean(expected**2)))
     np.testing.assert_array_equal(render_null(before,after,plan,block_frames=9).samples,expected.astype(np.float32))
 
 
