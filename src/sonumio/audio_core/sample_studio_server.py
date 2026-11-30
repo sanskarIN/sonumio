@@ -92,13 +92,13 @@ def _read_regular(path: Path, limit: int) -> bytes:
     return data
 
 
-def load_studio_assets(directory: str | Path) -> Mapping[str, StaticAsset]:
+def load_studio_assets(directory: str | Path, *, routes=ASSETS) -> Mapping[str, StaticAsset]:
     root = Path(directory)
     if not root.is_dir() or root.is_symlink():
         raise StudioServerError("Expected ordinary instrument-studio source directory")
     snapshot = {}
     total = 0
-    for route, (filename, media) in ASSETS.items():
+    for route, (filename, media) in routes.items():
         data = _read_regular(root / filename, MAX_ASSET_BYTES)
         total += len(data)
         if total > MAX_TOTAL_BYTES:
@@ -146,11 +146,15 @@ class LocalStudioApplication:
     No static files are read during requests. The API remains responsible for
     its capability token, per-request body limits, and bounded session state.
     """
-    def __init__(self, api: ASGIApp, assets: Mapping[str, StaticAsset]):
-        if not callable(api) or set(assets) != set(ASSETS):
+    def __init__(self, api: ASGIApp, assets: Mapping[str, StaticAsset], *,
+                 api_prefix: str = API_PREFIX, asset_routes=ASSETS):
+        if not callable(api) or set(assets) != set(asset_routes):
             raise StudioServerError("Incomplete local studio application")
         if any(type(asset) is not StaticAsset for asset in assets.values()):
             raise StudioServerError("Invalid static asset snapshot")
+        if not re.fullmatch(r"/v1/[a-z-]+", api_prefix):
+            raise StudioServerError("Invalid local API prefix")
+        self.api_prefix = api_prefix
         self.api = api
         self.assets = MappingProxyType(dict(assets))
 
@@ -171,7 +175,7 @@ class LocalStudioApplication:
             await PlainTextResponse("Not found", 404, headers=SECURITY_HEADERS)(scope, receive, send)
             return
         path = scope["path"]
-        if path.startswith(API_PREFIX + "/"):
+        if path.startswith(self.api_prefix + "/"):
             async def guarded_send(message):
                 if message["type"] == "http.response.start":
                     existing = [(k, v) for k, v in message.get("headers", [])

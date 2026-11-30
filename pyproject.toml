@@ -24,6 +24,7 @@ sonumio-sample-project = "sonumio.audio_core.sample_project_cli:main"
 sonumio-instrument = "sonumio.audio_core.sample_instrument_cli:main"
 sonumio-instrument-studio = "sonumio.audio_core.sample_studio_server:main"
 sonumio-clips = "sonumio.audio_core.sample_clip_cli:main"
+sonumio-clip-studio = "sonumio.audio_core.sample_clip_studio_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
