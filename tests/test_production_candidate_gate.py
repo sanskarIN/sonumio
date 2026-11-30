@@ -34,6 +34,11 @@ def candidate(tmp_path):
     (root / "web/package.json").write_text(json.dumps({"version":"0.0.4","private":True}),encoding="utf-8")
     for file in gate.STUDIO_FILES: (studio/file).write_text(file, encoding="utf-8")
     (studio / "tests/test.test.mjs").write_text('// test fixture\n',encoding="utf-8")
+    clip = root / "web/clip-studio"
+    (clip / "tests").mkdir(parents=True)
+    for file in gate.STUDIO_FILES:
+        (clip / file).write_text(file, encoding="utf-8")
+    (clip / "tests/test.test.mjs").write_text("// clip fixture\n", encoding="utf-8")
     git(root,"init","-q");git(root,"add",".")
     git(root,"-c","user.name=Local fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture")
     return root,git(root,"rev-parse","HEAD")
@@ -44,7 +49,7 @@ def test_metadata_only_never_approves(candidate):
     result=gate.verify_candidate(root,commit,"0.0.4",run=False)
     assert result['metadata']['version']=='0.0.4'
     assert set(result['metadata']['entrypoints'])==set(gate.ENTRYPOINTS)
-    assert len(result['metadata']['studio_assets'])==7
+    assert len(result['metadata']['studio_assets'])==14
     assert not result['local_checks_passed'] and not result['published'] and not result['release_authorized']
 
 

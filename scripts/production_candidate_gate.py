@@ -29,6 +29,7 @@ ENTRYPOINTS = {
     "sonumio-instrument": "sonumio.audio_core.sample_instrument_cli:main",
     "sonumio-instrument-studio": "sonumio.audio_core.sample_studio_server:main",
     "sonumio-clips": "sonumio.audio_core.sample_clip_cli:main",
+    "sonumio-clip-studio": "sonumio.audio_core.sample_clip_studio_server:main",
 }
 STUDIO_FILES = ("index.html", "studio.css", "main.mjs", "client.mjs", "contract.mjs", "editor.mjs", "plots.mjs")
 MAX_LOG_TAIL = 12000
@@ -115,6 +116,18 @@ def inspect_metadata(root: Path, version: str) -> dict:
             assets[filename] = hashlib.sha256(data).hexdigest()
         if not list((studio / "tests").glob("*.test.mjs")):
             raise CandidateError("Missing instrument studio tests")
+        clip_studio = root / "web/clip-studio"
+        for filename in STUDIO_FILES:
+            path = clip_studio / filename
+            if not path.is_file() or path.is_symlink():
+                raise CandidateError(f"Missing regular clip studio asset: {filename}")
+            data = path.read_bytes()
+            if not 0 < len(data) <= 512 * 1024:
+                raise CandidateError(f"Clip studio asset size outside bounds: {filename}")
+            data.decode("utf-8")
+            assets["clip-studio/" + filename] = hashlib.sha256(data).hexdigest()
+        if not list((clip_studio / "tests").glob("*.test.mjs")):
+            raise CandidateError("Missing clip studio tests")
     except (OSError, KeyError, ValueError, SyntaxError, TypeError) as exc:
         raise CandidateError(f"Cannot inspect source metadata: {exc}") from exc
     return {"version": version, "entrypoints": dict(ENTRYPOINTS), "studio_assets": assets,
@@ -140,6 +153,8 @@ def checks(root: Path, version: str) -> tuple[Check, ...]:
         commands.append(Check(name + "-help", (python, "-I", "-m", module, "--help"), timeout=60))
     commands.extend((
         Check("studio-assets", (python, "-I", "-m", "sonumio.audio_core.sample_studio_server", "--check", "--studio-dir", str(root / "web/instrument-studio")), timeout=60),
+        Check("clip-studio-assets", (python, "-I", "-m", "sonumio.audio_core.sample_clip_studio_server", "--check", "--studio-dir", str(root / "web/clip-studio")), timeout=60),
+        Check("clip-studio-js", (npm, "run", "test:clips"), cwd="web", timeout=300),
         Check("python-regression", (python, "-m", "pytest", "-q")),
         Check("instrument-studio-js", (node, "--test", *studio_tests), timeout=300),
         Check("web-tests", (npm, "run", "test"), cwd="web", timeout=600),

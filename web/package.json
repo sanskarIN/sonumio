@@ -7,6 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:clips": "node --test clip-studio/tests/*.test.mjs",
     "test:instrument": "node --test instrument-studio/tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
