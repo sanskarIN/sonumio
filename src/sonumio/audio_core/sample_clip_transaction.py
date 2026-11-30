@@ -120,6 +120,10 @@ def _apply(session: ClipSession, raw: object) -> tuple[str, ClipSession]:
     if op == "master-gain":
         row = fields(("gain",))
         return op, replace(session, master_gain=row["gain"])
+    from .sample_clip_extended_edits import apply_extended_operation
+    extended = apply_extended_operation(session, raw)
+    if extended is not None:
+        return op, extended
     raise SequenceError("unsupported clip operation: " + op)
 
 
