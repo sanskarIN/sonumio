@@ -1,12 +1,13 @@
 {
   "name": "@sonumio/web",
-  "version": "0.0.2",
+  "version": "0.0.4",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:instrument": "node --test instrument-studio/tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

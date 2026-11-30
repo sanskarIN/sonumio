@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sonumio"
-version = "0.0.2"
+version = "0.0.4"
 description = "Local-first generative audio platform with explicit model provenance"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,6 +19,11 @@ test = ["pytest>=8", "httpx>=0.27"]
 [project.scripts]
 sonumio = "sonumio.cli:main"
 sonumio-music-project = "sonumio.music_project_cli:main"
+sonumio-sequence = "sonumio.audio_core.sample_sequence_cli:main"
+sonumio-sample-project = "sonumio.audio_core.sample_project_cli:main"
+sonumio-instrument = "sonumio.audio_core.sample_instrument_cli:main"
+sonumio-instrument-studio = "sonumio.audio_core.sample_studio_server:main"
+sonumio-clips = "sonumio.audio_core.sample_clip_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
