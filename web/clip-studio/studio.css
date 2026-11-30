@@ -1,0 +1,227 @@
+:root {
+    color-scheme: dark;
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
+    background: #101722;
+    color: #dce8f2;
+    --panel: #182435;
+    --line: #34465d;
+    --muted: #aabbd0;
+    --accent: #82d2c9;
+}
+* {
+    box-sizing: border-box;
+}
+body {
+    margin: 0;
+    min-width: 300px;
+}
+.top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1.2rem 1.5rem;
+    border-bottom: 1px solid var(--line);
+    background: #111c2b;
+}
+h1 {
+    font-size: 1.6rem;
+    margin: 0;
+    letter-spacing: -.03em;
+}
+h1 span {
+    font-weight: 400;
+    color: var(--accent);
+}
+h2 {
+    margin: 0 0 .7rem;
+    font-size: 1.15rem;
+}
+h3 {
+    font-size: 1rem;
+    margin: 1.2rem 0 .5rem;
+}
+p {
+    line-height: 1.5;
+    margin: .5rem 0;
+}
+.top p, .hint, footer {
+    color: var(--muted);
+    font-size: .86rem;
+}
+.indicator {
+    font-size: .85rem;
+    color: var(--accent);
+    border: 1px solid #4c766e;
+    border-radius: 5px;
+    padding: .5rem .7rem;
+    white-space: nowrap;
+}
+main {
+    padding: 1rem;
+    max-width: 1800px;
+    margin: auto;
+}
+.panel {
+    background: var(--panel);
+    padding: 1rem;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    min-width: 0;
+    margin-bottom: 1rem;
+}
+.workspace {
+    display: grid;
+    grid-template-columns: minmax(220px, 270px) minmax(300px, 1fr) minmax(220px, 270px);
+    gap: 1rem;
+    align-items: start;
+}
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: .65rem;
+    margin-bottom: .6rem;
+}
+label {
+    display: flex;
+    flex-direction: column;
+    gap: .3rem;
+    color: var(--muted);
+    font-size: .82rem;
+    min-width: 0;
+    margin-bottom: .5rem;
+}
+label.check {
+    flex-direction: row;
+    align-items: center;
+}
+input, select, button {
+    font: inherit;
+    color: inherit;
+    border: 1px solid #455b76;
+    background: #121e2d;
+    border-radius: 5px;
+    padding: .48rem .6rem;
+    max-width: 100%;
+}
+input[type=number] {
+    width: 110px;
+}
+input[type=file] {
+    width: 100%;
+    font-size: .8rem;
+}
+select[size] {
+    width: 100%;
+    min-height: 90px;
+}
+button {
+    cursor: pointer;
+    background: #263d50;
+    font-weight: 600;
+    margin-bottom: .5rem;
+}
+button:hover:not(:disabled) {
+    background: #355269;
+}
+button:disabled, input:disabled, select:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+}
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+button.danger {
+    background: #633b44;
+}
+fieldset {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: .65rem;
+    min-width: 0;
+    margin: 0;
+}
+legend {
+    color: var(--muted);
+    font-size: .85rem;
+}
+.canvas-scroll {
+    max-height: 520px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: #101c2b;
+}
+canvas {
+    display: block;
+    width: 100%;
+}
+#timeline {
+    cursor: crosshair;
+}
+#waveform {
+    height: 130px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    margin-top: .8rem;
+    background: #101c2b;
+}
+audio {
+    display: block;
+    width: 100%;
+    margin: .6rem 0;
+}
+.receipt {
+    font-size: .8rem;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    color: #b5c8dc;
+}
+.status-panel {
+    position: sticky;
+    bottom: 0;
+    box-shadow: 0 -5px 18px #10172299;
+}
+#status[data-error=true] {
+    color: #ffc2b5;
+}
+footer {
+    padding: 0 1rem 1.2rem;
+    text-align: center;
+}
+@media (max-width: 1080px) {
+    .workspace {
+        grid-template-columns: minmax(210px, 250px) minmax(300px, 1fr);
+    }
+    .inspector {
+        grid-column: 1 / -1;
+    }
+}
+@media (max-width: 620px) {
+    .top {
+        padding: .8rem;
+        align-items: start;
+    }
+    .workspace {
+        display: flex;
+        flex-direction: column;
+    }
+    .workspace > .panel {
+        width: 100%;
+    }
+    main {
+        padding: .5rem;
+    }
+    .panel {
+        padding: .7rem;
+    }
+    .status-panel {
+        position: static;
+    }
+}
+[hidden] {
+    display: none !important;
+}
