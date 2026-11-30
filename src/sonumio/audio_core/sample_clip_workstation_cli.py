@@ -407,6 +407,23 @@ def register_workstation_commands(commands):
         p.add_argument("plan",type=Path);_block(p)
     p=command("batch-select",_select_job,"extract one verified nested delivery",kind="delivery",write=True,guard=True)
     p.add_argument("job")
+    from .sample_clip_audition import parse_audition_plan,estimate_audition,publish_audition
+    def audition(args):
+        checked=_bundle(args)
+        plan=parse_audition_plan(_read_local_bytes(args.plan,MAX_PLAN_BYTES))
+        if args.command=="audition-estimate":
+            return estimate_audition(checked,plan,block_frames=args.block_frames).as_dict()
+        _different(args.output,args.bundle,args.plan)
+        return publish_audition(args.output,checked,plan,encoding=args.encoding,bits=args.bits,
+            allow_clipping=args.allow_clipping,expected_sha256=args.expected_output_sha256,
+            overwrite=args.overwrite,block_frames=args.block_frames)
+    for name,write in (("audition-estimate",False),("audition-render",True)):
+        p=command(name,audition,"estimate or render an offline audition playlist",write=write,guard=True)
+        p.add_argument("plan",type=Path);_block(p)
+        if write:
+            p.add_argument("--encoding",choices=("wav","f32le"),default="wav")
+            p.add_argument("--bits",type=int,choices=(8,16,24,32),default=24)
+            p.add_argument("--allow-clipping",action="store_true")
     p=command("history-init",_history_init,"initialize content-addressed clip history",write=True,guard=True)
     p.add_argument("--branch",default="main");p.add_argument("--note",default="")
     command("history-verify",_history_verify,"verify complete revision archive",kind="history")
