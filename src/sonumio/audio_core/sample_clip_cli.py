@@ -170,6 +170,8 @@ def main(argv=None):
     render=commands.add_parser("render",help="render a region to PCM or WAV");_input(render);_output(render);_geometry(render)
     render.add_argument("--select-track");render.add_argument("--bits",type=int,choices=(8,16,24,32),default=16);render.add_argument("--allow-clipping",action="store_true");render.set_defaults(handler=_render)
     edit=commands.add_parser("edit",help="apply guarded metadata transaction");_input(edit,True);_output(edit);edit.add_argument("edits",type=Path);edit.set_defaults(handler=_edit)
+    from .sample_clip_workstation_cli import register_workstation_commands
+    register_workstation_commands(commands)
     args=parser.parse_args(argv)
     try:
         print(json.dumps(args.handler(args),sort_keys=True,allow_nan=False))
