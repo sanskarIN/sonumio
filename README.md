@@ -22,6 +22,17 @@ is published. It includes the local audio analysis and research changes plus
 an updated source-build verification gate. See the historical
 [v0.0.2 candidate checklist](docs/V0_0_2_SOURCE_CANDIDATE.md).
 
+## v0.0.3 source-only release candidate
+
+The proposed third software pre-release is **v0.0.3**. Its release candidate
+adds offline sample sequencing, deterministic audio mixing, multisample
+instrument workflows, non-destructive clip editing, and local audio studios.
+These are experimental numerical-audio and authoring tools, not a trained
+Sonumio-1 model. No model weights, datasets, generated WAV assets or binary
+installers are part of this source-only candidate. Do not tag or publish it
+until the candidate is merged to `main` and the exact v0.0.3 source-release
+verification passes on the resulting commit.
+
 Generate a local procedural demo and its verification report:
 
 ```bash
@@ -109,8 +120,7 @@ This is not a perceptual or prompt-adherence measurement. See
 
 ## Current development: original sound design and postproduction
 
-The following local commands are available on main, ahead of the planned
-v0.0.3 source-only pre-release. They are original numerical DSP tools,
+The following local commands are original numerical DSP tools,
 not new neural inference engines or claims of perceptual quality.
 
 ```bash
@@ -188,7 +198,7 @@ python -m research.wave_diffusion train --steps 50 --manifest /path/to/manifest.
 ~~~
 
 See [dataset ingestion requirements](docs/DATASET_INGESTION.md).
-No model weight publication is authorized; the software-only v0.0.1 pre-release is separate.
+No model weight publication is authorized; source-only software releases are separate.
 
 ## Experimental two-sound neural research (not Sonumio-1)
 
@@ -203,7 +213,7 @@ python -m research.wave_diffusion sample --checkpoint checkpoints/mixed-private 
 ~~~
 
 See [multi-sound research limitations](docs/MULTI_CONDITION_EXPERIMENT.md).
-Keep checkpoints private; releases and pre-releases remain prohibited.
+Keep neural checkpoints private; their publication remains unauthorized.
 
 ## React audio studio (local development only)
 
@@ -218,7 +228,7 @@ Start `sonumio serve` from the repository root. In a second terminal, run
 `/health` endpoints. For checks, run `npm run typecheck`, `npm test` and
 `npm run build` from `web/`. This is not hardened for public deployment.
 
-The only published software pre-release at this stage is source-only v0.0.1.
+Published source-only software pre-releases are recorded on the GitHub Releases page.
 
 ## Bounded background audio jobs (experimental)
 

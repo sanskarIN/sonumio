@@ -11,13 +11,13 @@ import hashlib
 import struct
 
 from .errors import GenerationError
-from .music_midi import MAX_MIDI_BYTES
+from .midi_wire import MAX_MIDI_BYTES, MAX_MIDI_TICK
 
 PROTOCOL = "sonumio-midi-inspection-v1"
 MAX_TRACKS = 32
 MAX_MESSAGES = 32768
 MAX_NOTES = 8192
-MAX_TICK = 0x0fffffff
+MAX_TICK = MAX_MIDI_TICK
 MAX_META_BYTES = 65536
 MAX_TEXT_BYTES = 256
 

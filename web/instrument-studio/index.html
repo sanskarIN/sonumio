@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonumio Instrument Studio</title>
+<link rel="stylesheet" href="/assets/studio.css">
+<script type="module" src="/assets/main.mjs"></script>
+</head>
+<body>
+<header><div><p class="eyebrow">SONUMIO / LOCAL AUDIO TOOLS</p><h1>Instrument Studio</h1><p>Source-verified sample instruments · Offline DSP</p></div><div class="badge">Local session only</div></header>
+<main>
+<section class="panel" aria-label="Project session">
+<h2>Project</h2><p>Open a verified Sonumio instrument ZIP. Audio stays on your local studio server. Sessions expire and are not saved automatically.</p>
+<div class="toolbar"><label>Project archive <input id="archive-file" type="file" accept=".zip,application/zip"></label><button id="open">Open</button><button id="save" data-session>Save ZIP</button><button id="refresh" data-session>Refresh</button><button id="close" data-session>Close</button><button id="cancel" disabled>Cancel request</button></div>
+<p id="status" role="status" aria-live="polite">Choose an instrument archive.</p><p id="error" role="alert" hidden></p><dl id="summary" class="metrics"></dl>
+</section>
+<div id="workspace" hidden>
+<section class="panel" aria-label="Arrangement editor">
+<div class="section-head"><h2>Arrangement</h2><div class="toolbar"><button id="undo" data-session>Undo</button><button id="redo" data-session>Redo</button><button id="new-note" data-session>New note</button></div></div>
+<div class="toolbar"><label>Part <select id="part-filter"></select></label><label>View start (ticks)<input id="view-start" type="number" min="0" value="0"></label><label>Visible ticks<input id="view-span" type="number" min="1" value="480"></label><label>Lowest key<input id="view-key" type="number" min="0" max="104" value="48"></label><label>Grid (ticks)<input id="grid" type="number" min="1" value="1"></label><button id="apply-view" data-session>Apply view</button></div>
+<div class="canvas-wrap"><canvas id="roll" width="1000" height="480" aria-label="Piano roll. Use note table for keyboard access."></canvas></div>
+<p class="hint">Select a note in the roll or table; select empty grid space to prepare a new note. The keyboard-accessible form controls exact tick and pitch values.</p>
+<div class="edit-grid">
+<form id="note-form"><h3>Note properties</h3><div class="fields"><label>Identifier<input id="note-name" maxlength="64" required></label><label>Part<select id="note-part"></select></label><label>Start tick<input id="note-start" type="number" min="0" required></label><label>Stop tick<input id="note-stop" type="number" min="1" required></label><label>MIDI key<input id="note-key" type="number" min="0" max="127" required></label><label>Velocity<input id="note-velocity" type="number" min="1" max="127" required></label><label>Gain<input id="note-gain" type="number" min="0" max="2" step="any" required></label><label>Pan<input id="note-pan" type="number" min="-1" max="1" step="any" required></label><label>Chance per 1000<input id="note-chance" type="number" min="0" max="1000" required></label></div><div class="toolbar"><button type="submit" id="apply-note" data-session>Apply note</button><button type="button" id="delete-note" data-session>Delete selected</button></div></form>
+<div><h3>Notes</h3><div class="table-wrap"><table><thead><tr><th>Note</th><th>Part</th><th>Start</th><th>Stop</th><th>Key</th><th>Velocity</th></tr></thead><tbody id="notes"></tbody></table></div></div>
+</div></section>
+<section class="panel"><h2>Preview</h2><p>Render up to ten seconds on the exact sample clock. Lower gain explicitly if the preview would clip.</p><div class="toolbar"><label>Stream<select id="preview-part"></select></label><label>Start frame<input id="preview-start" type="number" min="0" value="0"></label><label>Stop frame<input id="preview-stop" type="number" min="1" value="1"></label><label>Gain<input id="preview-gain" type="number" min="0" max="1" step="any" value="0.5"></label><button id="preview-selection" data-session>Use selected note</button><button id="preview" data-session>Render preview</button><button id="waveform" data-session>Waveform</button></div><audio id="player" controls preload="none"></audio><canvas id="wave" width="1000" height="160" aria-label="Preview waveform"></canvas><p id="wave-info" class="hint"></p></section>
+<section class="panel"><h2>Instrument bank</h2><div class="toolbar"><label>Program<select id="program"></select></label><button id="coverage" data-session>Check key / velocity coverage</button><label>Source<select id="source"></select></label><button id="source-wave" data-session>Source waveform</button></div><dl class="metrics" id="bank-info"></dl><div class="table-wrap"><table><thead><tr><th>Zone</th><th>Source</th><th>Root</th><th>Keys</th><th>Velocities</th><th>Frames</th><th>Trigger</th></tr></thead><tbody id="zones"></tbody></table></div></section>
+<section class="panel"><h2>Score analysis</h2><p>Authored key-down concurrency (upper) and scheduled voice concurrency (lower). These are not perceived loudness or audio-quality measurements.</p><button id="analyze" data-session>Analyze score</button><dl id="analysis-info" class="metrics"></dl><canvas id="occupancy" width="1000" height="160" aria-label="Score occupancy chart"></canvas></section>
+</div>
+</main><footer>Experimental sample-based synthesis. No trained Sonumio model is used.</footer>
+</body></html>

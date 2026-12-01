@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sonumio Clip Studio</title>
+    <link rel="stylesheet" href="/assets/studio.css">
+    <script type="module" src="/assets/main.mjs"></script>
+</head>
+<body>
+    <header class="top">
+        <div>
+            <h1>Sonumio <span>Clip Studio</span></h1>
+            <p>Frame-accurate, non-destructive local audio editing</p>
+        </div>
+        <span id="connection" class="indicator" role="status">Connecting…</span>
+    </header>
+    <main>
+        <section class="panel" aria-labelledby="session-title">
+            <h2 id="session-title">Session</h2>
+            <p class="hint">Audio remains on this machine. Sessions and undo history are temporary; export your project before closing.</p>
+            <div class="controls">
+                <label>Sample rate
+                    <select id="rate"><option>8000</option><option>16000</option><option>22050</option>
+                        <option>32000</option><option>44100</option><option selected>48000</option><option>96000</option></select>
+                </label>
+                <label>Duration (seconds)<input id="duration" type="number" value="10" min=".01" max="120" step=".01"></label>
+                <label>Output<select id="channels"><option value="1">Mono</option><option value="2" selected>Stereo</option></select></label>
+                <button id="create">New session</button>
+                <label class="file">Open project ZIP<input id="open" type="file" accept=".zip,application/zip"></label>
+                <button id="save" data-session>Export ZIP</button>
+                <button id="refresh" data-session>Refresh</button>
+                <button id="close" data-session>Close</button>
+            </div>
+            <p id="session-info" class="receipt">No open session</p>
+        </section>
+        <section id="workspace" hidden aria-label="Clip editing workspace">
+            <div class="workspace">
+                <section class="panel library">
+                    <h2>Source library</h2>
+                    <label>Source name<input id="source-name" maxlength="64" value="source"></label>
+                    <label class="file">Import compatible PCM WAV<input id="import" type="file" accept=".wav,audio/wav"></label>
+                    <p class="hint">No automatic resampling or channel conversion.</p>
+                    <label>Source<select id="source" size="5"></select></label>
+                    <p id="source-info" class="receipt"></p>
+                    <div class="controls">
+                        <label>First frame<input id="source-start" type="number" min="0" value="0"></label>
+                        <label>End frame<input id="source-stop" type="number" min="1" value="1"></label>
+                    </div>
+                    <button id="source-waveform">Inspect selected source interval</button>
+                    <h3>Place clip</h3>
+                    <label>Clip name<input id="clip-name" value="clip" maxlength="64"></label>
+                    <label>Track<select id="destination-track"></select></label>
+                    <label>Timeline start<input id="place-start" type="number" min="0" value="0"></label>
+                    <button id="place">Place source interval</button>
+                    <h3>Tracks</h3>
+                    <div class="controls">
+                        <label>Name<input id="track-name" value="track-2" maxlength="64"></label>
+                        <button id="add-track">Add track</button>
+                    </div>
+                    <label>Track settings<select id="track"></select></label>
+                    <label>Gain<input id="track-gain" type="number" min="0" max="4" step=".01"></label>
+                    <label>Pan<input id="track-pan" type="number" min="-1" max="1" step=".01"></label>
+                    <label class="check"><input id="track-mute" type="checkbox"> Muted</label>
+                    <button id="apply-track">Apply track settings</button>
+                </section>
+                <section class="panel timeline-panel">
+                    <h2>Arrangement</h2>
+                    <div class="controls">
+                        <button id="zoom-in" aria-label="Zoom in">Zoom +</button>
+                        <button id="zoom-out" aria-label="Zoom out">Zoom −</button>
+                        <button id="pan-left">Earlier</button>
+                        <button id="pan-right">Later</button>
+                        <button id="fit">Fit timeline</button>
+                        <button id="undo">Undo</button>
+                        <button id="redo">Redo</button>
+                    </div>
+                    <div class="canvas-scroll"><canvas id="timeline" role="img" aria-label="Frame timeline; click a clip to select it"></canvas></div>
+                    <p id="view-info" class="receipt"></p>
+                    <div class="controls">
+                        <label>Playhead (frame)<input id="playhead" type="number" min="0" value="0"></label>
+                        <label>Master gain<input id="master" type="number" min="0" max="4" step=".01" value="1"></label>
+                        <button id="apply-master">Apply master gain</button>
+                        <button id="occupancy">Inspect occupancy</button>
+                    </div>
+                    <p id="occupancy-info" class="receipt" aria-live="polite"></p>
+                    <h3>Preview</h3>
+                    <div class="controls">
+                        <label>Start<input id="preview-start" type="number" value="0" min="0"></label>
+                        <label>Stop<input id="preview-stop" type="number" value="1" min="1"></label>
+                        <label>Listen to<select id="preview-track"></select></label>
+                        <label>Preview gain<input id="preview-gain" type="number" min="0" max="1" step=".01" value=".5"></label>
+                        <button id="preview-playhead">From playhead</button>
+                        <button id="render">Render preview</button>
+                        <button id="measure">Measure waveform</button>
+                    </div>
+                    <audio id="player" controls preload="none"></audio>
+                    <button id="save-wav" disabled>Download preview WAV</button>
+                    <canvas id="waveform" role="img" aria-label="Measured waveform envelope"></canvas>
+                    <p id="wave-info" class="receipt"></p>
+                </section>
+                <section class="panel inspector">
+                    <h2>Clip inspector</h2>
+                    <label>Selected clip<select id="clip" size="7"></select></label>
+                    <p id="clip-info" class="receipt"></p>
+                    <fieldset id="clip-fields">
+                        <legend>Non-destructive edits</legend>
+                        <label>Start frame<input id="move-start" type="number" min="0"></label>
+                        <label>Destination track<select id="move-track"></select></label>
+                        <button id="move">Move clip</button>
+                        <label>Split frame<input id="split-frame" type="number" min="1"></label>
+                        <button id="split">Split clip</button>
+                        <div class="controls">
+                            <label>Trim start<input id="trim-start" type="number" min="0"></label>
+                            <label>Trim stop<input id="trim-stop" type="number" min="1"></label>
+                        </div>
+                        <button id="trim">Trim clip</button>
+                        <label>Gain<input id="clip-gain" type="number" min="0" max="4" step=".01"></label>
+                        <label>Pan<input id="clip-pan" type="number" min="-1" max="1" step=".01"></label>
+                        <label class="check"><input id="reverse" type="checkbox"> Reverse</label>
+                        <button id="apply-clip">Apply clip settings</button>
+                        <button id="duplicate">Duplicate at playhead</button>
+                        <button id="delete" class="danger">Delete clip</button>
+                    </fieldset>
+                    <p class="hint">Source PCM is never overwritten. Gain and fade envelopes remain on their original clip clock when trimmed or split.</p>
+                </section>
+            </div>
+        </section>
+        <section class="panel status-panel">
+            <h2>Operation status</h2>
+            <p id="status" role="status" aria-live="polite">Connecting to the local server.</p>
+            <button id="cancel" disabled>Cancel request</button>
+        </section>
+    </main>
+    <footer>Local workstation · Source-bound editing · No trained model inference</footer>
+</body>
+</html>

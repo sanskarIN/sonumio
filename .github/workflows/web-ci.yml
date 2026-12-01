@@ -33,4 +33,6 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:instrument
+      - run: npm run test:clips
       - run: npm run build

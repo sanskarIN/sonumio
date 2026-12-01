@@ -8,22 +8,11 @@ from __future__ import annotations
 import struct
 from .arrangement import Arrangement, TRACKS, PITCHED
 from .errors import GenerationError
+from .midi_wire import MAX_MIDI_BYTES, vlq
 
 PPQ=8000
 PROGRAMS={"keys":0,"pad":89,"bass":33,"lead":80,"pluck":24}
 CHANNELS={name:i for i,name in enumerate(PITCHED)}
-MAX_MIDI_BYTES=1024*1024
-
-
-def vlq(value):
-    if type(value) is not int or not 0<=value<=0x0fffffff:
-        raise GenerationError("Invalid MIDI variable length integer")
-    out=[value&127]
-    value>>=7
-    while value:
-        out.append((value&127)|128)
-        value>>=7
-    return bytes(reversed(out))
 
 
 def midi_tick(plan,tick):
