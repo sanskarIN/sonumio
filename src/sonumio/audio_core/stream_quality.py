@@ -30,6 +30,10 @@ from .channel_relationships import (
     ChannelRelationshipReport, StreamingChannelRelationshipAccumulator,
 )
 from .streaming import FramePacket
+from .interpolated_peak import (
+    InterpolatedPeakAccumulator, InterpolatedPeakReport,
+    PeakEstimateSettings, MAX_PACKET_FRAMES as MAX_PEAK_PACKET_FRAMES,
+)
 from .wave_reader import WavPacketInfo, WavPacketReader
 from .wave_stream import MAX_STREAM_PACKET_FRAMES, MAX_STREAM_SECONDS
 
@@ -187,6 +191,8 @@ class VerifiedWavQuality:
     frame_continuity: FrameTransitionReport | None = None
     quiet_intervals: QuietIntervalReport | None = None
     channel_relationships: ChannelRelationshipReport | None = None
+    finite_sinc_peak: InterpolatedPeakReport | None = None
+    maximum_estimated_peak: float | None = None
 
     @property
     def inspection_policy_passed(self) -> bool:
@@ -196,6 +202,10 @@ class VerifiedWavQuality:
             and (self.pcm_rails is None or self.pcm_rails.passed)
             and (self.frame_continuity is None or self.frame_continuity.passed)
             and (self.quiet_intervals is None or self.quiet_intervals.passed)
+            and (self.maximum_estimated_peak is None or (
+                self.finite_sinc_peak is not None
+                and self.finite_sinc_peak.estimated_peak <= self.maximum_estimated_peak
+            ))
         )
 
     def as_dict(self) -> dict:
@@ -242,6 +252,15 @@ class VerifiedWavQuality:
             result["quiet_intervals"] = self.quiet_intervals.as_dict()
         if self.channel_relationships is not None:
             result["channel_relationships"] = self.channel_relationships.as_dict()
+        if self.finite_sinc_peak is not None:
+            result["finite_sinc_peak_estimate"] = self.finite_sinc_peak.as_dict()
+            result["inspection_controls"]["include_estimated_peak"] = True
+        if self.maximum_estimated_peak is not None:
+            result["inspection_controls"]["maximum_estimated_peak"] = self.maximum_estimated_peak
+            result["estimated_peak_passed"] = (
+                self.finite_sinc_peak is not None
+                and self.finite_sinc_peak.estimated_peak <= self.maximum_estimated_peak
+            )
         return result
 
 
@@ -256,6 +275,9 @@ def inspect_wav_quality(
     include_quiet_intervals: bool = False,
     max_internal_quiet_frames: int | None = None,
     include_channel_relationships: bool = False,
+    include_estimated_peak: bool = False,
+    maximum_estimated_peak: float | None = None,
+    estimated_peak_settings: PeakEstimateSettings = PeakEstimateSettings(),
 ) -> VerifiedWavQuality:
     """Inspect canonical local integer PCM with complete-file verification.
 
@@ -276,6 +298,15 @@ def inspect_wav_quality(
         raise AudioContractError("include_quiet_intervals must be boolean")
     if type(include_channel_relationships) is not bool:
         raise AudioContractError("include_channel_relationships must be boolean")
+    if type(include_estimated_peak) is not bool:
+        raise AudioContractError("include_estimated_peak must be boolean")
+    if not isinstance(estimated_peak_settings, PeakEstimateSettings):
+        raise AudioContractError("Expected PeakEstimateSettings")
+    if maximum_estimated_peak is not None:
+        finite_float(maximum_estimated_peak, "maximum_estimated_peak",
+                     minimum=0.0, maximum=10.0)
+        if not include_estimated_peak:
+            raise AudioContractError("estimated peak ceiling requires include_estimated_peak")
     validate_internal_quiet_budget(max_internal_quiet_frames)
     if max_adjacent_step is not None:
         max_adjacent_step = finite_float(
@@ -325,6 +356,12 @@ def inspect_wav_quality(
                 expected_frames=reader.info.frames,
             ) if include_channel_relationships else None
         )
+        peak_meter = (
+            InterpolatedPeakAccumulator(
+                reader.info.sample_rate, reader.info.channels,
+                settings=estimated_peak_settings, expected_frames=reader.info.frames,
+            ) if include_estimated_peak else None
+        )
         for packet in reader:
             accumulator.update(packet)
             if timeline is not None:
@@ -335,6 +372,12 @@ def inspect_wav_quality(
                 quiet_meter.update(packet)
             if channel_meter is not None:
                 channel_meter.update(packet)
+            if peak_meter is not None:
+                for offset in range(0, packet.frames, MAX_PEAK_PACKET_FRAMES):
+                    peak_meter.update(FramePacket(
+                        packet.sample_rate, packet.start_frame + offset,
+                        packet.samples[:, offset:offset + MAX_PEAK_PACKET_FRAMES],
+                    ))
         if reader.state != "verified" or reader.verified_sha256 is None:
             raise AudioIntegrityError("Incomplete verified WAV inspection")
         health = accumulator.finalize()
@@ -366,4 +409,6 @@ def inspect_wav_quality(
             channel_relationships=(
                 channel_meter.finalize() if channel_meter is not None else None
             ),
+            finite_sinc_peak=peak_meter.finish() if peak_meter is not None else None,
+            maximum_estimated_peak=maximum_estimated_peak,
         )

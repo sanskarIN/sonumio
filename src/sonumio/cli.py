@@ -14,6 +14,7 @@ from .audio_core.wave_pipeline import (
 from .atomic_cli_wav import publish_generated_wav
 from .audio_core.quality import QualityLimits
 from .audio_core.stream_quality import inspect_wav_quality
+from .audio_core.interpolated_peak import PeakEstimateSettings
 from .audio_core.resample import ResampleSettings
 from .audio_core.wave_resample import resample_wav_file
 from .audio_core.transform_cli import add_transform_parser, run_transform_command
@@ -132,6 +133,16 @@ def main(argv: list[str] | None = None) -> int:
                          help="Observe pairwise centered correlation and equal-mix RMS retention")
     inspect.add_argument("--fail-on-warnings", action="store_true",
                          help="Return 1 after verified JSON if any quality limit fails")
+    inspect.add_argument("--finite-sinc-peak", action="store_true",
+                         help="Estimate intersample peaks with a bounded Kaiser-windowed sinc")
+    inspect.add_argument("--max-estimated-peak", type=float,
+                         help="Optional linear-amplitude finite-sinc ceiling; requires --finite-sinc-peak")
+    inspect.add_argument("--sinc-factor", type=int, choices=(2, 4, 8),
+                         help="Subsample interpolation factor (default 4)")
+    inspect.add_argument("--sinc-radius", type=int,
+                         help="Interpolation tap radius 4..64 (default 16)")
+    inspect.add_argument("--sinc-beta", type=float,
+                         help="Kaiser beta 0..20 (default 8.6)")
     inspect.add_argument("--max-peak", type=float, default=1.0)
     inspect.add_argument("--max-clipping-fraction", type=float, default=0.0)
     inspect.add_argument("--max-pcm-rail-fraction", type=float,
@@ -221,6 +232,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "wav-inspect":
         try:
+            if not args.finite_sinc_peak and any(value is not None for value in (
+                args.max_estimated_peak, args.sinc_factor, args.sinc_radius, args.sinc_beta,
+            )):
+                raise ValueError("Finite-sinc controls require --finite-sinc-peak")
+            estimated_peak_settings = PeakEstimateSettings(
+                factor=4 if args.sinc_factor is None else args.sinc_factor,
+                radius=16 if args.sinc_radius is None else args.sinc_radius,
+                beta=8.6 if args.sinc_beta is None else args.sinc_beta,
+            )
             limits = QualityLimits(
                 max_peak=args.max_peak,
                 max_clipping_fraction=args.max_clipping_fraction,
@@ -240,6 +260,9 @@ def main(argv: list[str] | None = None) -> int:
                 include_quiet_intervals=args.quiet_intervals,
                 max_internal_quiet_frames=args.max_internal_quiet_frames,
                 include_channel_relationships=args.channel_relationships,
+                include_estimated_peak=args.finite_sinc_peak,
+                maximum_estimated_peak=args.max_estimated_peak,
+                estimated_peak_settings=estimated_peak_settings,
             )
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             print(f"Sonumio WAV inspection: {exc}", file=sys.stderr)
