@@ -31,6 +31,8 @@ BATCH_COMPARE="sonumio-verified-release-comparison-batch-report-v1"
 BATCH_AUDIT="sonumio-verified-delivery-batch-report-v1"
 STEREO="sonumio-verified-stereo-numerical-delivery-v1"
 STEREO_BATCH="sonumio-stereo-verified-batch-report-v1"
+STEREO_COMPARE="sonumio-stereo-release-comparison-v1"
+STEREO_COMPARE_BATCH="sonumio-stereo-release-comparison-batch-report-v1"
 REPORT_TYPES={
     AUDIT:"Single WAV delivery audit",
     COMPARE:"Release-to-release numeric comparison",
@@ -39,6 +41,8 @@ REPORT_TYPES={
     BATCH_AUDIT:"Verified WAV audit batch",
     STEREO:"Verified stereo delivery diagnostics",
     STEREO_BATCH:"Verified stereo delivery batch",
+    STEREO_COMPARE:"Stereo release numerical comparison",
+    STEREO_COMPARE_BATCH:"Stereo release comparison batch",
 }
 
 
@@ -329,6 +333,105 @@ def _stereo_batch_normalize(doc):
        "All source WAVs are reported verified by Sonumio. The HTML viewer independently checks only the trusted JSON report hash.")
 
 
+def _stereo_comparison_normalize(doc):
+    """Render only reports claiming both WAVE inputs were authenticated.
+
+    The viewer checks the SHA-pinned *report* and labels WAV hash values as
+    reported provenance. It does not separately authenticate audio sources.
+    """
+    if (_field(doc,"both_sources_verified") is not True or
+            doc.get("source_verified", True) is not True):
+        raise ReportHtmlError("Both stereo comparison sources must be reported verified")
+    ref_hash=_hash(_field(doc,"reference_sha256"))
+    cand_hash=_hash(_field(doc,"candidate_sha256"))
+    base=_field(doc,"reference")
+    cand=_field(doc,"candidate")
+    metrics=_field(doc,"metrics")
+    policy_hash=_hash(_field(doc,"policy_sha256"))
+    flip=_field(metrics,"strong_correlation_sign_flip")
+    if flip is not None and type(flip) is not bool:
+        raise ReportHtmlError("Invalid strong-correlation flip status")
+    result_panels=(
+        ReportPanel("Source geometry",(
+            ("Sample rate",_metric(doc,"sample_rate","Hz")),
+            ("Channels",_metric(doc,"channels")),
+            ("Reference frames",_metric(doc,"reference_frames","frames")),
+            ("Candidate frames",_metric(doc,"candidate_frames","frames")),
+            ("Frame difference",_metric(metrics,"frame_difference","frames")),
+        )),
+        ReportPanel("Change relative to reference",(
+            ("Centered correlation change",_metric(metrics,"correlation_change")),
+            ("Correlation drop",_metric(metrics,"correlation_drop")),
+            ("Mono fold-down retention drop",_metric(metrics,"mono_retention_drop","fraction")),
+            ("RMS imbalance increase",_metric(metrics,"channel_imbalance_increase_db","dB")),
+            ("Inter-channel DC difference increase",_metric(metrics,"channel_dc_difference_increase","linear")),
+            ("Minimum channel RMS drop",_metric(metrics,"minimum_channel_rms_drop_db","dB")),
+            ("Left/right balance shift",_metric(metrics,"lr_balance_shift_db","dB")),
+            ("Strong correlation sign flip",(
+                "undefined" if flip is None else "yes" if flip else "no")),
+        )),
+        ReportPanel("Policy",(("Comparison policy SHA256",policy_hash),)),
+    )
+    comparative=ReportTable("Reference and candidate stereo levels",
+        ("Metric","Reference","Candidate"),(
+            ("Centered correlation",_metric(base,"centered_correlation"),
+             _metric(cand,"centered_correlation")),
+            ("Equal-weight mono retention",_metric(base,"equal_mix_retention"),
+             _metric(cand,"equal_mix_retention")),
+            ("Left channel RMS",_metric(base,"left_rms","linear"),
+             _metric(cand,"left_rms","linear")),
+            ("Right channel RMS",_metric(base,"right_rms","linear"),
+             _metric(cand,"right_rms","linear")),
+        ))
+    if _number(_field(doc,"channels"),low=2,high=2,allow_none=False)!=2:
+        raise ReportHtmlError("Stereo comparison claims unexpected channel layout")
+    return NormalizedHtmlReport(REPORT_TYPES[STEREO_COMPARE],
+        "Signed changes in verified stereo delivery statistics",_approval(doc),
+        (("Reference WAV SHA256",ref_hash),("Candidate WAV SHA256",cand_hash)),
+        result_panels,(comparative,_finding_table(_field(doc,"findings"))),
+        "This view authenticates only the supplied SHA256-pinned JSON. It presents Sonumio's reported WAV verification, not a new source verification. Stereo correlation is not physical phase or perceptual quality measurement.")
+
+
+def _stereo_comparison_batch_normalize(doc):
+    if _field(doc,"all_sources_verified") is not True:
+        raise ReportHtmlError("Stereo release comparison batch not fully verified")
+    count=_number(_field(doc,"pair_count"),low=1,high=8,allow_none=False)
+    entries=_rows(_field(doc,"pairs"),limit=8)
+    if len(entries)!=count:
+        raise ReportHtmlError("Stereo release comparison batch count mismatch")
+    manifest_hash=_hash(_field(doc,"manifest_sha256"))
+    policy_hash=_hash(_field(doc,"policy_sha256"))
+    records=[]
+    for entry in entries:
+        label=_text(_field(entry,"label"))
+        result=_field(entry,"comparison")
+        if _field(result,"protocol")!=STEREO_COMPARE or \
+           _field(result,"both_sources_verified") is not True or \
+           result.get("source_verified", True) is not True:
+            raise ReportHtmlError("Nested stereo release comparison lacks source evidence")
+        _hash(_field(result,"reference_sha256"))
+        _hash(_field(result,"candidate_sha256"))
+        metrics=_field(result,"metrics")
+        status=_approval(result)
+        entry_status=_field(entry,"passed",optional=True)
+        if entry_status is not None and (type(entry_status) is not bool or entry_status != status):
+            raise ReportHtmlError("Nested stereo comparison pass flag mismatch")
+        records.append((label,"Passed" if status else "Findings",
+            _metric(metrics,"correlation_drop"),
+            _metric(metrics,"mono_retention_drop"),
+            _metric(metrics,"lr_balance_shift_db","dB"),
+            str(len(_rows(_field(result,"findings"))))))
+    return NormalizedHtmlReport(REPORT_TYPES[STEREO_COMPARE_BATCH],
+        "All-or-nothing SHA-pinned stereo release comparisons",_approval(doc),
+        (("Manifest SHA256",manifest_hash),),
+        (ReportPanel("Batch coverage",(("Verified pairs",str(len(records))),
+             ("Policy SHA256",policy_hash))),),
+        (ReportTable("Stereo regressions by release pair",
+            ("Label","Status","Correlation drop","Mono retention drop","LR shift","Findings"),
+            tuple(records)),),
+        "The batch reports that every WAV source was verified before producing this receipt. This HTML conversion authenticates only the JSON bytes, not the original WAV files.")
+
+
 def parse_pinned_report_json(raw:bytes,*,expected_sha256:str):
     if type(raw) is not bytes or not 1<=len(raw)<=MAX_JSON_BYTES:
         raise ReportHtmlError("Report JSON must be nonempty and <=2 MiB")
@@ -358,6 +461,8 @@ def normalize_report(doc):
     if protocol==ALIGNMENT:return _alignment_normalize(doc)
     if protocol==STEREO:return _stereo_normalize(doc)
     if protocol==STEREO_BATCH:return _stereo_batch_normalize(doc)
+    if protocol==STEREO_COMPARE:return _stereo_comparison_normalize(doc)
+    if protocol==STEREO_COMPARE_BATCH:return _stereo_comparison_batch_normalize(doc)
     if protocol==BATCH_COMPARE:return _batch_normalize(doc,comparison=True)
     return _batch_normalize(doc,comparison=False)
 
