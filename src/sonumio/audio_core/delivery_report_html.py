@@ -29,12 +29,16 @@ COMPARE="sonumio-verified-delivery-comparison-v1"
 ALIGNMENT="sonumio-sha-verified-release-waveform-alignment-v1"
 BATCH_COMPARE="sonumio-verified-release-comparison-batch-report-v1"
 BATCH_AUDIT="sonumio-verified-delivery-batch-report-v1"
+STEREO="sonumio-verified-stereo-numerical-delivery-v1"
+STEREO_BATCH="sonumio-stereo-verified-batch-report-v1"
 REPORT_TYPES={
     AUDIT:"Single WAV delivery audit",
     COMPARE:"Release-to-release numeric comparison",
     ALIGNMENT:"Measured waveform alignment",
     BATCH_COMPARE:"Release comparison batch",
     BATCH_AUDIT:"Verified WAV audit batch",
+    STEREO:"Verified stereo delivery diagnostics",
+    STEREO_BATCH:"Verified stereo delivery batch",
 }
 
 
@@ -273,6 +277,58 @@ def _batch_normalize(doc,*,comparison):
         "The batch audit reports verification for each WAV, but this HTML view is a transformation of a pinned JSON report only.")
 
 
+def _stereo_normalize(doc):
+    if _field(doc,"source_verified") is not True:
+        raise ReportHtmlError("Stereo source not reported verified")
+    h=_hash(_field(doc,"source_sha256"))
+    numbers=_field(doc,"numerical")
+    panel=ReportPanel("Stereo numerical measurements",(
+        ("Sample rate",_metric(doc,"sample_rate","Hz")),
+        ("Channels",_metric(doc,"channels")),
+        ("Frames",_metric(doc,"frames","frames")),
+        ("Centered correlation",_metric(numbers,"centered_correlation")),
+        ("Equal-mix RMS retention",_metric(numbers,"equal_mix_retention","fraction")),
+        ("RMS imbalance",_metric(numbers,"channel_imbalance_db","dB")),
+        ("DC difference",_metric(numbers,"channel_dc_difference","linear")),
+        ("Quietest channel RMS",_metric(numbers,"minimum_channel_rms","linear")),
+    ))
+    return NormalizedHtmlReport(REPORT_TYPES[STEREO],"Left/right fold-down reference",
+       _approval(doc),(("Source WAV SHA256",h),),
+       (panel,ReportPanel("Numerical policy",(("Policy SHA256",
+           _hash(_field(doc,"policy_sha256"))),))),
+       (_finding_table(_field(doc,"findings")),),
+       "Stereo correlation and equal-weight mono retention are numerical references, not physical phase or listening-quality certification. This viewer only authenticates pinned JSON.")
+
+
+def _stereo_batch_normalize(doc):
+    if _field(doc,"all_sources_verified") is not True:
+        raise ReportHtmlError("Stereo batch sources not reported verified")
+    raw=_rows(_field(doc,"sources"),limit=8)
+    count=_number(_field(doc,"source_count"),low=0,high=8,allow_none=False)
+    if len(raw)!=count:
+        raise ReportHtmlError("Stereo batch source count mismatch")
+    records=[]
+    for entry in raw:
+        label=_text(_field(entry,"label"))
+        metric=_field(entry,"stereo")
+        if _field(metric,"protocol")!=STEREO or _field(metric,"source_verified") is not True:
+            raise ReportHtmlError("Nested stereo source not reported verified")
+        _hash(_field(metric,"source_sha256"))
+        status=_approval(metric)
+        numeric=_field(metric,"numerical")
+        records.append((label,"Passed" if status else "Findings",
+            _metric(numeric,"centered_correlation"),
+            _metric(numeric,"equal_mix_retention"),
+            str(len(_rows(_field(metric,"findings"))))))
+    return NormalizedHtmlReport(REPORT_TYPES[STEREO_BATCH],"Pinned stereo source inventory",
+       _approval(doc),(("Manifest SHA256",_hash(_field(doc,"manifest_sha256"))),),
+       (ReportPanel("Batch coverage",(("Files",str(len(raw))),
+           ("Policy SHA256",_hash(_field(doc,"policy_sha256"))))),),
+       (ReportTable("Per-source stereo diagnostics",
+           ("Label","Status","Correlation","Mono retention","Findings"),tuple(records)),),
+       "All source WAVs are reported verified by Sonumio. The HTML viewer independently checks only the trusted JSON report hash.")
+
+
 def parse_pinned_report_json(raw:bytes,*,expected_sha256:str):
     if type(raw) is not bytes or not 1<=len(raw)<=MAX_JSON_BYTES:
         raise ReportHtmlError("Report JSON must be nonempty and <=2 MiB")
@@ -300,6 +356,8 @@ def normalize_report(doc):
     if protocol==AUDIT:return _audit_normalize(doc)
     if protocol==COMPARE:return _compare_normalize(doc)
     if protocol==ALIGNMENT:return _alignment_normalize(doc)
+    if protocol==STEREO:return _stereo_normalize(doc)
+    if protocol==STEREO_BATCH:return _stereo_batch_normalize(doc)
     if protocol==BATCH_COMPARE:return _batch_normalize(doc,comparison=True)
     return _batch_normalize(doc,comparison=False)
 
