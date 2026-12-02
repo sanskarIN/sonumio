@@ -19,6 +19,7 @@ test = ["pytest>=8", "httpx>=0.27"]
 [project.scripts]
 sonumio = "sonumio.cli:main"
 sonumio-music-project = "sonumio.music_project_cli:main"
+sonumio-sample-bank = "sonumio.sample_bank_cli:main"
 sonumio-sequence = "sonumio.audio_core.sample_sequence_cli:main"
 sonumio-sample-project = "sonumio.audio_core.sample_project_cli:main"
 sonumio-instrument = "sonumio.audio_core.sample_instrument_cli:main"
