@@ -20,6 +20,8 @@ test = ["pytest>=8", "httpx>=0.27"]
 sonumio = "sonumio.cli:main"
 sonumio-music-project = "sonumio.music_project_cli:main"
 sonumio-wav-lra = "sonumio.audio_core.loudness_range_cli:main"
+sonumio-wav-delivery-audit = "sonumio.audio_core.delivery_audit_cli:main"
+sonumio-wav-delivery-batch = "sonumio.audio_core.delivery_batch_cli:main"
 sonumio-sequence = "sonumio.audio_core.sample_sequence_cli:main"
 sonumio-sample-project = "sonumio.audio_core.sample_project_cli:main"
 sonumio-instrument = "sonumio.audio_core.sample_instrument_cli:main"
