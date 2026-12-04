@@ -49,12 +49,15 @@ class StereoBandPlan:
     fft_frames: int = 1024
     hop_frames: int = 512
     edges_hz: tuple[float,...] = DEFAULT_BAND_EDGES_HZ
+    include_partial_tail: bool = False
 
     def __post_init__(self):
         _count(self.fft_frames, 'FFT length', MIN_FFT_FRAMES, MAX_FFT_FRAMES)
         if self.fft_frames & (self.fft_frames-1):
             raise AudioContractError('FFT length must be a power of two')
         _count(self.hop_frames, 'hop length', 1, self.fft_frames)
+        if type(self.include_partial_tail) is not bool:
+            raise AudioContractError('include_partial_tail must be boolean')
         if (type(self.edges_hz) is not tuple or not 2<=len(self.edges_hz)<=MAX_BANDS+1):
             raise AudioContractError('Expected 2..33 strict band edges')
         previous=-1.
@@ -75,7 +78,13 @@ class StereoBandPlan:
 
     def window_count(self,frames):
         _count(frames,'expected PCM frames',1,MAX_FRAME_COUNT)
-        return max(1,1+(frames-self.fft_frames)//self.hop_frames) if frames>=self.fft_frames else 1
+        complete = (1 + (frames - self.fft_frames) // self.hop_frames
+                    if frames >= self.fft_frames else 0)
+        if not self.include_partial_tail:
+            return max(1, complete)
+        # A final zero-padded window starts at the next hop, if any
+        # real source frames remain after the last complete window.
+        return complete + int(frames > complete * self.hop_frames)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,14 +150,18 @@ class StereoBandReport:
     findings: tuple[StereoBandFinding,...]
     source_sha256: str | None = None
     protocol: str = REPORT_FORMAT
+    partial_tail_window_added: bool = False
 
     @property
     def passed(self):
         return not self.findings
 
     def as_dict(self):
-        return {'protocol':self.protocol, 'sample_rate':self.sample_rate,
-            'channels':2,'frames':self.frames,'plan':asdict(self.plan),
+        plan_record = asdict(self.plan)
+        if not self.plan.include_partial_tail:
+            plan_record.pop('include_partial_tail')
+        document = {'protocol':self.protocol, 'sample_rate':self.sample_rate,
+            'channels':2,'frames':self.frames,'plan':plan_record,
             'limits':asdict(self.limits),'policy_sha256':self.limits.digest,
             'windows':self.windows,'short_zero_padded_window':self.short_zero_padded_window,
             'omitted_tail_frames':self.omitted_tail_frames,
@@ -158,6 +171,9 @@ class StereoBandReport:
             'source_verified':self.source_sha256 is not None,
             'physical_phase_measured':False,'listening_quality_assessed':False,
             'certified_true_peak_measured':False,'model_inference':False}
+        if self.plan.include_partial_tail:
+            document['partial_tail_window_added'] = self.partial_tail_window_added
+        return document
 
 
 class StereoBandAccumulator:
@@ -251,9 +267,18 @@ class StereoBandAccumulator:
             padded=np.zeros((2,self.plan.fft_frames),dtype=np.float32)
             padded[:,:self._buffer.shape[1]]=self._buffer
             self._process(padded)
-        last_end=(self._windows-1)*self.plan.hop_frames+self.plan.fft_frames if not short else self.frames_seen
-        omitted=self.frames_seen-last_end
-        if omitted<0:
+        padded_tail = False
+        if not short and self.plan.include_partial_tail and self._buffer.shape[1]:
+            # Include the remaining real samples in a final Hann
+            # window. The default omitting behavior is unchanged.
+            padded = np.zeros((2,self.plan.fft_frames), dtype=np.float32)
+            padded[:,:self._buffer.shape[1]] = self._buffer
+            self._process(padded)
+            padded_tail = True
+        last_end = ((self._windows-1)*self.plan.hop_frames+self.plan.fft_frames
+                    if not short and not padded_tail else self.frames_seen)
+        omitted = self.frames_seen-last_end
+        if omitted < 0:
             raise AudioIntegrityError('Stereo FFT windows exceed declared source')
         ll=self._power_left/self._windows
         rr=self._power_right/self._windows
@@ -295,7 +320,8 @@ class StereoBandAccumulator:
         self._finished=True
         self._buffer=np.zeros((2,0),dtype=np.float32)
         return StereoBandReport(REFERENCE_RATE,self.frames_seen,self.plan,self.limits,
-            self._windows,short,omitted,tuple(bins),tuple(rules))
+            self._windows,short,omitted,tuple(bins),tuple(rules),
+            partial_tail_window_added=padded_tail)
 
 
 def inspect_verified_stereo_bands(path: str | Path,*,
