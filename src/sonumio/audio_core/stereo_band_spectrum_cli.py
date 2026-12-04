@@ -18,6 +18,8 @@ def main(argv:list[str]|None=None)->int:
     parser.add_argument('--fft-frames',type=int,default=1024)
     parser.add_argument('--hop-frames',type=int,default=512)
     parser.add_argument('--packet-frames',type=int,default=8192)
+    parser.add_argument('--include-partial-tail',action='store_true',
+                        help='Also analyze the remaining final samples in a zero-padded window')
     parser.add_argument('--min-mono-retention',type=float)
     parser.add_argument('--min-coherence',type=float)
     parser.add_argument('--min-band-rms',type=float,default=.0001)
@@ -27,7 +29,9 @@ def main(argv:list[str]|None=None)->int:
         result=inspect_verified_stereo_bands(
             args.input,expected_sha256=args.expected_sha256,
             packet_frames=args.packet_frames,
-            plan=StereoBandPlan(fft_frames=args.fft_frames,hop_frames=args.hop_frames),
+            plan=StereoBandPlan(fft_frames=args.fft_frames,
+                                hop_frames=args.hop_frames,
+                                include_partial_tail=args.include_partial_tail),
             limits=StereoBandLimits(args.min_mono_retention,args.min_coherence,
                                     args.min_band_rms),
         )

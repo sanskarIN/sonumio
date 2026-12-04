@@ -63,6 +63,8 @@ With Sonumio installed:
 
 ```sh
 sonumio-wav-stereo-bands mix.wav --expected-sha256 <lowercase-hex-64>
+# Opt in to an additional window for the last overlapping tail:
+sonumio-wav-stereo-bands mix.wav --expected-sha256 <lowercase-hex-64> --include-partial-tail
 ```
 
 To request optional numerical limits:
@@ -94,6 +96,16 @@ integrity) from numerical signal quality.
 - Packet size: at most 65,536 decoded source frames.
 - Analysis budget: at most 80,000 windows and 160 million frame-products.
 - Memory: O(FFT size + largest packet), not O(audio duration).
+- Optional `--include-partial-tail` includes a final zero-padded analysis
+  window for remaining real frames after the last complete hop. It can
+  reveal cancellation near the end of a clip that the final complete
+  Hann window attenuates. The default remains unchanged. This does
+  **not** establish full sample-peak coverage or an audible defect.
+  Because it still averages over every window, a defect confined
+  to the final few hundred samples can remain diluted in long audio.
+- `partial_tail_window_added` explicitly records that the optional
+  extra window contributed to the report, while the previous
+  `short_zero_padded_window` denotes clips shorter than one FFT.
 - A shorter-than-one-window clip uses exactly one zero-padded analysis
   window. Longer clips omit the undeclared final partial segment, and the
   report states the number of omitted tail frames.
