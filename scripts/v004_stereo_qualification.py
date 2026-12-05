@@ -45,13 +45,16 @@ def _check(condition: bool, reason: str) -> None:
 
 
 def _pcm_encode(sample: int, bits: int) -> bytes:
+    if bits == 8:
+        # Canonical RIFF/WAVE 8-bit samples are unsigned on disk.
+        return bytes((sample + 128,))
     if bits == 16:
         return struct.pack("<h", sample)
     if bits == 24:
         return sample.to_bytes(3, "little", signed=True)
     if bits == 32:
         return struct.pack("<i", sample)
-    raise QualificationError("Only 16, 24 and 32 bit signed PCM is qualified")
+    raise QualificationError("Only 8, 16, 24 and 32 bit integer PCM is qualified")
 
 
 def _write_original_fixture(
@@ -64,7 +67,7 @@ def _write_original_fixture(
     media, samples or network requests are needed.
     """
     _check(96_000 <= frames <= 192_000, "Fixture frame budget must be 96k..192k")
-    _check(bits in (16, 24, 32), "Unsupported fixture bit depth")
+    _check(bits in (8, 16, 24, 32), "Unsupported fixture bit depth")
     middle_start = frames // 4
     # All supported frames are divisible by 4 and the middle-start is
     # divisible by 256 at the default fixture length.
@@ -218,7 +221,7 @@ def _inspect_case(path: Path, digest: str, *, faulty: bool, frames: int) -> dict
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--frames", type=int, default=96_000)
-    parser.add_argument("--pcm-bits", type=int, choices=(16, 24, 32), default=16)
+    parser.add_argument("--pcm-bits", type=int, choices=(8, 16, 24, 32), default=16)
     args = parser.parse_args(argv)
     try:
         _check(96_000 <= args.frames <= 192_000 and args.frames % 1024 == 0,

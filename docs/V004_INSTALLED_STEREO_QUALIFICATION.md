@@ -7,12 +7,16 @@ only functions imported by pytest. It is not human audio acceptance.
 Run after `python -m pip install -e .`:
 
 ```sh
+python scripts/v004_stereo_qualification.py --frames 98304 --pcm-bits 8
 python scripts/v004_stereo_qualification.py --frames 98304 --pcm-bits 16
 python scripts/v004_stereo_qualification.py --frames 98304 --pcm-bits 24
+python scripts/v004_stereo_qualification.py --frames 98304 --pcm-bits 32
 ```
 
-The GitHub Actions workflow tests Ubuntu Python 3.11/3.13 and
-Windows Python 3.12 with 16-bit and 24-bit canonical PCM.
+The GitHub Actions workflow builds and installs Sonumio as a **non-editable
+wheel** from the checkout, not from editable import paths. It tests Ubuntu
+Python 3.11/3.13 and Windows Python 3.12 across all four supported integer
+PCM bit depths: unsigned 8-bit RIFF transport and signed 16/24/32-bit PCM.
 
 The programme synthesizes **two original, rights-unencumbered**
 integer-PCM stereo WAV fixtures using the standard library inside an
