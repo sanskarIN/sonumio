@@ -9,7 +9,8 @@ a perceptual score, or a claim about music provenance.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+import math
 from pathlib import Path
 
 import numpy as np
@@ -30,12 +31,49 @@ TAIL_REPORT_FORMAT = "sonumio-verified-stereo-tail-v1"
 class StereoTailPlan:
     tail_frames: int = 48_000
     spectrum: StereoBandPlan = StereoBandPlan(include_partial_tail=True)
+    temporal_block_frames: int = 256
+    minimum_temporal_mono_retention: float | None = None
+    minimum_temporal_reference_rms: float = 0.001
 
     def __post_init__(self) -> None:
         if type(self.tail_frames) is not int or not 1 <= self.tail_frames <= MAX_TAIL_FRAMES:
             raise AudioContractError("tail_frames must be an integer in [1, 192000]")
         if type(self.spectrum) is not StereoBandPlan:
             raise AudioContractError("Expected an exact StereoBandPlan")
+        if (type(self.temporal_block_frames) is not int or
+                not 64 <= self.temporal_block_frames <= 8192):
+            raise AudioContractError("temporal_block_frames must be an integer in [64, 8192]")
+        threshold = self.minimum_temporal_mono_retention
+        if threshold is not None and (
+            type(threshold) not in (int, float) or
+            not math.isfinite(threshold) or not 0 <= threshold <= 1
+        ):
+            raise AudioContractError("minimum_temporal_mono_retention must be in [0, 1]")
+        min_rms = self.minimum_temporal_reference_rms
+        if (type(min_rms) not in (int, float) or not math.isfinite(min_rms) or
+                not 0 <= min_rms <= 10):
+            raise AudioContractError("minimum_temporal_reference_rms must be in [0, 10]")
+
+
+@dataclass(frozen=True, slots=True)
+class StereoTemporalBlock:
+    start_frame: int
+    stop_frame: int
+    reference_rms: float
+    mid_rms: float
+    side_rms: float
+    mono_retention: float | None
+    usable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class StereoTemporalFinding:
+    start_frame: int
+    stop_frame: int
+    code: str
+    measured: float
+    limit: float
+    unit: str = "fraction"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,11 +82,13 @@ class StereoTailReport:
     tail_start_frame: int
     plan: StereoTailPlan
     spectrum: StereoBandReport
+    temporal_blocks: tuple[StereoTemporalBlock, ...] = ()
+    temporal_findings: tuple[StereoTemporalFinding, ...] = ()
     source_sha256: str | None = None
 
     @property
     def passed(self) -> bool:
-        return self.spectrum.passed
+        return self.spectrum.passed and not self.temporal_findings
 
     def as_dict(self) -> dict:
         return {
@@ -61,6 +101,16 @@ class StereoTailReport:
             "tail_frames": self.source_frames - self.tail_start_frame,
             "requested_tail_frames": self.plan.tail_frames,
             "spectrum": self.spectrum.as_dict(),
+            "temporal_block_frames": self.plan.temporal_block_frames,
+            "minimum_temporal_mono_retention": self.plan.minimum_temporal_mono_retention,
+            "minimum_temporal_reference_rms": self.plan.minimum_temporal_reference_rms,
+            "temporal_blocks": [asdict(block) for block in self.temporal_blocks],
+            "temporal_findings": [asdict(finding) for finding in self.temporal_findings],
+            "worst_temporal_retention": min(
+                (block.mono_retention for block in self.temporal_blocks
+                 if block.usable and block.mono_retention is not None),
+                default=None,
+            ),
             "passed": self.passed,
             "source_sha256": self.source_sha256,
             "source_verified": self.source_sha256 is not None,
@@ -68,6 +118,50 @@ class StereoTailReport:
             "listening_quality_assessed": False,
             "certified_true_peak_measured": False,
         }
+
+
+def _temporal_blocks(
+    excerpt: np.ndarray, offset: int, plan: StereoTailPlan,
+) -> tuple[tuple[StereoTemporalBlock, ...], tuple[StereoTemporalFinding, ...]]:
+    """Compute end-aligned, nonoverlapping time-domain fold-down diagnostics.
+
+    Each final block ends exactly at source EOF. Unlike Hann-windowed spectra,
+    it does not taper away the last samples. No spectral resolution or physical
+    phase measurement is claimed.
+    """
+    frames = excerpt.shape[1]
+    blocks = []
+    findings = []
+    for stop in range(frames, 0, -plan.temporal_block_frames):
+        start = max(0, stop - plan.temporal_block_frames)
+        x = excerpt[0, start:stop].astype(np.float64)
+        y = excerpt[1, start:stop].astype(np.float64)
+        left_power = float(np.mean(x * x))
+        right_power = float(np.mean(y * y))
+        reference_power = 0.5 * (left_power + right_power)
+        mid = 0.5 * (x + y)
+        side = 0.5 * (x - y)
+        mid_power = float(np.mean(mid * mid))
+        side_power = float(np.mean(side * side))
+        reference_rms = math.sqrt(reference_power)
+        retention = (min(1.0, math.sqrt(mid_power / reference_power))
+                     if reference_power > 0 else None)
+        usable = (reference_power > 0 and
+                  reference_rms >= plan.minimum_temporal_reference_rms)
+        start_frame = offset + start
+        stop_frame = offset + stop
+        blocks.append(StereoTemporalBlock(
+            start_frame, stop_frame, reference_rms,
+            math.sqrt(mid_power), math.sqrt(side_power),
+            retention, usable,
+        ))
+        threshold = plan.minimum_temporal_mono_retention
+        if usable and threshold is not None and retention is not None and retention < threshold:
+            findings.append(StereoTemporalFinding(
+                start_frame, stop_frame, "temporal-mono-retention-low",
+                retention, float(threshold),
+            ))
+    return tuple(reversed(blocks)), tuple(reversed(findings))
 
 
 class StereoTailAccumulator:
@@ -166,11 +260,14 @@ class StereoTailAccumulator:
                 excerpt[:, start:start + MAX_PACKET_FRAMES],
             ))
         spectrum = meter.finish()
+        temporal_blocks, temporal_findings = _temporal_blocks(
+            excerpt, self.frames_seen - self._retained, self.plan,
+        )
         self._finished = True
         self._ring = np.empty((2, 0), dtype=np.float32)
         return StereoTailReport(
             self.frames_seen, self.frames_seen - self._retained,
-            self.plan, spectrum,
+            self.plan, spectrum, temporal_blocks, temporal_findings,
         )
 
 

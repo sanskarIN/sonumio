@@ -39,6 +39,22 @@ for invalid source/policy/verification errors (no JSON is emitted).
 - Numerical reports are deterministic for the same decoded samples, policy,
   and packet-independent ordering. They are not listening quality scores.
 
+## End-aligned temporal supplement
+
+The report also contains nonoverlapping end-aligned time-domain blocks
+(default 256 frames, allowed 64–8192), each with absolute frame offsets,
+reference RMS, direct mid/side RMS and equal-weight mono retention. The last
+block always ends at the exact last source frame; unlike the Hann spectrum
+there is no end taper. Use `--min-temporal-retention 0.9 --min-temporal-rms 0.01`
+to gate active blocks, or adjust `--temporal-block-frames` to change time
+resolution. Silent/quiet blocks below the reference RMS do not generate
+temporal failures; they remain reported but unusable. Separate spectral and
+temporal findings appear in the JSON. A temporal warning makes `passed=false`.
+
+This is not a frequency-dependent measure. Temporal blocks provide better
+time localization but no spectral information; short or quiet events can
+still be missed, and arbitrary thresholds are not perceptual standards.
+
 ## Limitations
 
 A tail-only measure may miss earlier failures, or dilute very brief failures

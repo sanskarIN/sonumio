@@ -221,3 +221,93 @@ def test_cli_rejects_unbounded_tail_without_json(tmp_path, capsys):
     write_canonical_wav(wav, stereo_signal(512))
     assert main([str(wav), "--tail-frames", str(MAX_TAIL_FRAMES + 1)]) == 2
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("invalid", [0, 63, 8193, True, 512.5, "128"])
+def test_temporal_block_size_validation(invalid):
+    with pytest.raises(AudioContractError):
+        StereoTailPlan(temporal_block_frames=invalid)
+
+
+@pytest.mark.parametrize("invalid", [True, float("inf"), float("nan"), -0.1, 1.1])
+def test_temporal_retention_validation(invalid):
+    with pytest.raises(AudioContractError):
+        StereoTailPlan(minimum_temporal_mono_retention=invalid)
+
+
+@pytest.mark.parametrize("invalid", [-1, True, float("nan"), float("inf"), 10.01])
+def test_temporal_reference_rms_validation(invalid):
+    with pytest.raises(AudioContractError):
+        StereoTailPlan(minimum_temporal_reference_rms=invalid)
+
+
+def test_temporal_last_block_catches_short_inversion_hidden_by_hann():
+    # The suffix 128 frames are inverted, but the full 4096-frame Welch
+    # average remains near unity. A final 256-frame time-domain block
+    # is aligned to EOF and detects the localized cancellation.
+    pcm = stereo_signal(4096, final_inversion=128)
+    plan = StereoTailPlan(
+        tail_frames=4096, temporal_block_frames=256,
+        minimum_temporal_mono_retention=0.9,
+        minimum_temporal_reference_rms=0.01,
+    )
+    meter = StereoTailAccumulator(48000, 2, plan=plan)
+    for start in range(0, 4096, 333):
+        meter.update(FramePacket(48000, start, pcm[:, start:start + 333]))
+    report = meter.finish()
+    assert report.spectrum.bands[2].mono_retention > 0.9
+    assert report.temporal_blocks[-1].stop_frame == 4096
+    assert report.temporal_blocks[-1].start_frame == 3840
+    assert report.temporal_blocks[-1].mono_retention < 0.9
+    assert report.temporal_findings[-1].code == "temporal-mono-retention-low"
+    assert not report.passed
+    assert report.as_dict()["worst_temporal_retention"] < 0.9
+
+
+def test_temporal_blocks_are_eof_aligned_with_global_frame_offsets():
+    pcm = stereo_signal(1200)
+    plan = StereoTailPlan(tail_frames=700, temporal_block_frames=256)
+    meter = StereoTailAccumulator(48000, 2, plan=plan)
+    meter.update(FramePacket(48000, 0, pcm))
+    report = meter.finish()
+    assert [(b.start_frame, b.stop_frame) for b in report.temporal_blocks] == [
+        (500, 688), (688, 944), (944, 1200),
+    ]
+    assert all(b.usable and b.mono_retention is not None and
+               abs(b.mono_retention - 1.0) < 1e-12
+               for b in report.temporal_blocks)
+
+
+def test_silent_temporal_blocks_not_false_positive():
+    pcm = np.zeros((2, 512), dtype=np.float32)
+    meter = StereoTailAccumulator(
+        48000, 2,
+        plan=StereoTailPlan(
+            tail_frames=512, minimum_temporal_mono_retention=0.99,
+        ),
+    )
+    meter.update(FramePacket(48000, 0, pcm))
+    report = meter.finish()
+    assert all(not b.usable and b.mono_retention is None
+               for b in report.temporal_blocks)
+    assert not report.temporal_findings
+    assert report.as_dict()["worst_temporal_retention"] is None
+
+
+def test_temporal_cli_reports_end_aligned_warning(tmp_path, capsys):
+    wav = tmp_path / "microtail.wav"
+    write_canonical_wav(wav, stereo_signal(8192, final_inversion=128))
+    rc = main([
+        str(wav), "--tail-frames", "4096",
+        "--temporal-block-frames", "256",
+        "--min-temporal-retention", "0.9", "--min-temporal-rms", "0.01",
+        "--fail-on-warnings",
+    ])
+    captured = capsys.readouterr()
+    assert rc == 1
+    data = json.loads(captured.out)
+    assert data["source_verified"]
+    assert data["temporal_findings"]
+    assert data["temporal_findings"][-1]["stop_frame"] == 8192
+    assert data["spectrum"]["bands"][2]["mono_retention"] > 0.9
+    assert not captured.err

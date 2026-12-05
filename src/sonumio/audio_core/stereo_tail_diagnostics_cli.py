@@ -17,6 +17,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tail-frames", type=int, default=48_000)
     parser.add_argument("--fft-frames", type=int, default=1024)
     parser.add_argument("--hop-frames", type=int, default=512)
+    parser.add_argument("--temporal-block-frames", type=int, default=256,
+                        help="End-aligned time-domain block size, 64..8192 frames")
+    parser.add_argument("--min-temporal-retention", type=float,
+                        help="Optional minimum active-block mono-retention fraction")
+    parser.add_argument("--min-temporal-rms", type=float, default=0.001,
+                        help="Ignore quiet temporal blocks below this reference RMS")
     parser.add_argument("--packet-frames", type=int, default=8192)
     parser.add_argument("--min-mono-retention", type=float)
     parser.add_argument("--min-coherence", type=float)
@@ -36,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
                     fft_frames=args.fft_frames, hop_frames=args.hop_frames,
                     include_partial_tail=True,
                 ),
+                temporal_block_frames=args.temporal_block_frames,
+                minimum_temporal_mono_retention=args.min_temporal_retention,
+                minimum_temporal_reference_rms=args.min_temporal_rms,
             ),
             limits=StereoBandLimits(
                 args.min_mono_retention, args.min_coherence, args.min_band_rms,
