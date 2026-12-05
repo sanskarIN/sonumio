@@ -8,6 +8,7 @@ import sys
 
 from .stereo_band_spectrum import StereoBandPlan, StereoBandLimits
 from .stereo_tail_diagnostics import StereoTailPlan
+from .stereo_temporal_timeline import StereoTimelinePlan
 from .stereo_joint_qa import inspect_verified_stereo_qa
 
 
@@ -31,9 +32,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-whole-band-rms", type=float, default=0.0001)
     parser.add_argument("--min-tail-band-rms", type=float, default=0.0001)
     parser.add_argument("--min-temporal-rms", type=float, default=0.001)
+    parser.add_argument("--include-timeline", action="store_true")
+    parser.add_argument("--timeline-window-frames", type=int)
+    parser.add_argument("--min-timeline-retention", type=float)
+    parser.add_argument("--min-timeline-rms", type=float)
     parser.add_argument("--fail-on-warnings", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if not args.include_timeline and (
+            args.timeline_window_frames is not None or
+            args.min_timeline_retention is not None or
+            args.min_timeline_rms is not None
+        ):
+            raise ValueError("Timeline numerical options require --include-timeline")
         result = inspect_verified_stereo_qa(
             args.input,
             expected_sha256=args.expected_sha256,
@@ -61,6 +72,20 @@ def main(argv: list[str] | None = None) -> int:
             tail_limits=StereoBandLimits(
                 args.min_tail_mono_retention, args.min_tail_coherence,
                 args.min_tail_band_rms,
+            ),
+            timeline_plan=(
+                StereoTimelinePlan(
+                    window_frames=(
+                        2048 if args.timeline_window_frames is None
+                        else args.timeline_window_frames
+                    ),
+                    minimum_mono_retention=args.min_timeline_retention,
+                    minimum_reference_rms=(
+                        0.001 if args.min_timeline_rms is None
+                        else args.min_timeline_rms
+                    ),
+                )
+                if args.include_timeline else None
             ),
         )
         payload = json.dumps(result.as_dict(), sort_keys=True, allow_nan=False)

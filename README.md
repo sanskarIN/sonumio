@@ -22,16 +22,45 @@ is published. It includes the local audio analysis and research changes plus
 an updated source-build verification gate. See the historical
 [v0.0.2 candidate checklist](docs/V0_0_2_SOURCE_CANDIDATE.md).
 
-## v0.0.3 source-only release candidate
+## v0.0.3 source-only pre-release (published)
 
-The proposed third software pre-release is **v0.0.3**. Its release candidate
-adds offline sample sequencing, deterministic audio mixing, multisample
-instrument workflows, non-destructive clip editing, and local audio studios.
-These are experimental numerical-audio and authoring tools, not a trained
-Sonumio-1 model. No model weights, datasets, generated WAV assets or binary
-installers are part of this source-only candidate. Do not tag or publish it
-until the candidate is merged to `main` and the exact v0.0.3 source-release
-verification passes on the resulting commit.
+The third software pre-release, **[v0.0.3](https://github.com/sanskarIN/sonumio/releases/tag/v0.0.3)**,
+was published on **1 December 2026** with GitHub source archives only
+(no uploaded release assets). Its development includes offline sample
+sequencing, deterministic audio mixing, multisample instrument workflows,
+non-destructive clip editing, and local audio studios. These are experimental
+numerical-audio and authoring tools, **not** the trained Sonumio-1 model.
+No model weights, datasets, generated WAV assets or binary installers are
+included in the published release.
+
+## v0.0.4 stereo diagnostics — proposed, not released
+
+Unmerged development PRs [#165](https://github.com/sanskarIN/sonumio/pull/165),
+[#166](https://github.com/sanskarIN/sonumio/pull/166),
+[#167](https://github.com/sanskarIN/sonumio/pull/167), and
+[#168](https://github.com/sanskarIN/sonumio/pull/168) form the dependency
+stack for the next source-only candidate. The package currently remains
+**v0.0.3**; do not present these experimental commands as part of that
+published pre-release.
+
+After a checkout of the candidate branch and local installation with
+`python -m pip install .`, numerical stereo inspection tools include:
+
+```bash
+sonumio-wav-stereo-bands stereo-48k.wav
+sonumio-wav-stereo-tail stereo-48k.wav --min-temporal-retention 0.9
+sonumio-wav-stereo-timeline stereo-48k.wav --window-frames 256 --min-mono-retention 0.9
+sonumio-wav-stereo-qa stereo-48k.wav --include-timeline --timeline-window-frames 256
+```
+
+All four require canonical integer-PCM 48 kHz stereo WAV. Numerical reports
+are emitted only after full-file SHA-256 verification, with optional
+`--expected-sha256` trusted pins; they are not human listening evaluations,
+physical phase measurements or certified true-peak measurements. Source-only
+qualification on Linux and Windows, including non-editable wheel installation,
+is described in [v0.0.4 installed-CLI qualification](docs/V004_INSTALLED_STEREO_QUALIFICATION.md).
+Manual music listening, owner review, staged integration and release approval
+remain mandatory before merging or tagging v0.0.4.
 
 Generate a local procedural demo and its verification report:
 
