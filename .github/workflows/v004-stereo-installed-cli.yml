@@ -37,4 +37,4 @@ jobs:
       - name: Build and install a non-editable wheel from checked-out source
         run: python -m pip install .
       - name: Run synthetic original stereo QA across installed commands
-        run: python scripts/v004_stereo_qualification.py --frames 98304 --pcm-bits ${{ matrix.bits }}
+        run: python scripts/v004_stereo_qualification.py --pcm-bits ${{ matrix.bits }}

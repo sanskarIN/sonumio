@@ -4,7 +4,9 @@ This gate complements full repository tests and the source-only archive
 smoke by executing the **actual installed Python console scripts**, not
 only functions imported by pytest. It is not human audio acceptance.
 
-Run after `python -m pip install -e .`:
+Run after a non-editable installation with `python -m pip install .`.
+The default frame count is 98,304 (2.048 seconds) and is tested by CI
+without an explicit `--frames` argument:
 
 ```sh
 python scripts/v004_stereo_qualification.py --frames 98304 --pcm-bits 8

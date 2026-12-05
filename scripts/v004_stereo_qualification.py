@@ -5,7 +5,7 @@ The test synthesizes 48 kHz signed-integer PCM in a disposable directory,
 then invokes the four real installed console scripts, checking source
 identity and exact nested-report equivalence.
 
-Use: python scripts/v004_stereo_qualification.py --frames 96000 --pcm-bits 16
+Use: python scripts/v004_stereo_qualification.py --pcm-bits 16
 The final JSON reports wall time for observability, NOT a speed guarantee.
 Success is synthetic engineering evidence; it does not authorize release.
 """
@@ -220,12 +220,12 @@ def _inspect_case(path: Path, digest: str, *, faulty: bool, frames: int) -> dict
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--frames", type=int, default=96_000)
+    parser.add_argument("--frames", type=int, default=98_304)
     parser.add_argument("--pcm-bits", type=int, choices=(8, 16, 24, 32), default=16)
     args = parser.parse_args(argv)
     try:
         _check(96_000 <= args.frames <= 192_000 and args.frames % 1024 == 0,
-               "--frames must be a multiple of 1024 in [96000, 192000]")
+               "--frames must be a multiple of 1024 within [96000, 192000]; default 98304")
         with tempfile.TemporaryDirectory(prefix="sonumio-stereo-qa-") as location:
             root = Path(location)
             clean_path = root / "synthetic-clean.wav"
