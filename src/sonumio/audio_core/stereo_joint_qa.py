@@ -18,6 +18,9 @@ from .stereo_band_spectrum import (
 from .stereo_tail_diagnostics import (
     StereoTailAccumulator, StereoTailPlan, StereoTailReport,
 )
+from .stereo_temporal_timeline import (
+    StereoTimelineAccumulator, StereoTimelinePlan, StereoTimelineReport,
+)
 from .wave_reader import WavPacketReader
 
 JOINT_REPORT_FORMAT = "sonumio-verified-stereo-joint-qa-v1"
@@ -31,6 +34,7 @@ class StereoJointReport:
     source_frames: int
     whole: StereoBandReport
     tail: StereoTailReport
+    timeline: StereoTimelineReport | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -52,13 +56,22 @@ class StereoJointReport:
             or self.whole.sample_rate != self.tail.spectrum.sample_rate
         ):
             raise AudioIntegrityError("Joint stereo reports disagree on verified source")
+        if self.timeline is not None:
+            if type(self.timeline) is not StereoTimelineReport:
+                raise AudioContractError("Expected exact stereo timeline report")
+            if (self.timeline.source_sha256 != self.source_sha256 or
+                    self.timeline.frames != self.source_frames):
+                raise AudioIntegrityError("Stereo timeline disagrees on source identity")
 
     @property
     def passed(self) -> bool:
-        return self.whole.passed and self.tail.passed
+        return (
+            self.whole.passed and self.tail.passed and
+            (self.timeline is None or self.timeline.passed)
+        )
 
     def as_dict(self) -> dict:
-        return {
+        document = {
             "protocol": JOINT_REPORT_FORMAT,
             "source_verified": True,
             "source_sha256": self.source_sha256,
@@ -73,6 +86,9 @@ class StereoJointReport:
             "listening_quality_assessed": False,
             "model_inference": False,
         }
+        if self.timeline is not None:
+            document["timeline"] = self.timeline.as_dict()
+        return document
 
 
 def inspect_verified_stereo_qa(
@@ -82,6 +98,7 @@ def inspect_verified_stereo_qa(
     whole_limits: StereoBandLimits = StereoBandLimits(),
     tail_plan: StereoTailPlan = StereoTailPlan(),
     tail_limits: StereoBandLimits = StereoBandLimits(),
+    timeline_plan: StereoTimelinePlan | None = None,
     packet_frames: int = 8192,
 ) -> StereoJointReport:
     """Analyze one bounded source in one pass, then authenticate both reports.
@@ -95,6 +112,8 @@ def inspect_verified_stereo_qa(
         raise AudioContractError("Expected exact whole and tail spectrum plans")
     if type(whole_limits) is not StereoBandLimits or type(tail_limits) is not StereoBandLimits:
         raise AudioContractError("Expected exact whole and tail numerical gates")
+    if timeline_plan is not None and type(timeline_plan) is not StereoTimelinePlan:
+        raise AudioContractError("Expected exact optional stereo timeline plan")
     if type(packet_frames) is not int or not 1 <= packet_frames <= MAX_PACKET_FRAMES:
         raise AudioContractError("Invalid bounded joint inspection packet size")
 
@@ -111,9 +130,17 @@ def inspect_verified_stereo_qa(
             plan=tail_plan, limits=tail_limits,
             expected_frames=reader.info.frames,
         )
+        timeline_meter = (
+            StereoTimelineAccumulator(
+                reader.info.sample_rate, reader.info.channels,
+                plan=timeline_plan, expected_frames=reader.info.frames,
+            ) if timeline_plan is not None else None
+        )
         for packet in reader:
             whole_meter.update(packet)
             tail_meter.update(packet)
+            if timeline_meter is not None:
+                timeline_meter.update(packet)
         if reader.state != "verified" or reader.verified_sha256 is None:
             raise AudioIntegrityError("Joint stereo WAV source is not authenticated")
         digest = reader.verified_sha256
@@ -124,4 +151,10 @@ def inspect_verified_stereo_qa(
             source_sha256=digest,
             spectrum=replace(tail.spectrum, source_sha256=digest),
         )
-        return StereoJointReport(digest, reader.info.frames, whole, tail)
+        timeline = (
+            replace(timeline_meter.finish(), source_sha256=digest)
+            if timeline_meter is not None else None
+        )
+        return StereoJointReport(
+            digest, reader.info.frames, whole, tail, timeline,
+        )

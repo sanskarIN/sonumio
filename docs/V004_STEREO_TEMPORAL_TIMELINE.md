@@ -42,6 +42,12 @@ Exit codes: 0 successful verified inspection, 1 numerical warning when
 JSON). The tool makes no physical phase, perceptual quality, calibrated
 loudness, true-peak, audio originality or rights-ownership claims.
 
+The optional joint CLI uses the same reader to obtain its whole-track,
+tail and timeline results and publishes all three with one source digest.
+The old joint JSON schema remains byte-for-byte unchanged when the timeline
+is not explicitly requested with `--include-timeline`. Timeline numerical
+options without that switch fail closed.
+
 This is a stacked source-only v0.0.4 engineering candidate based on
 PR #167, which depends on #166 and integration PR #165. Protected
 `main` and the 0.0.3 package version remain unchanged until owner
