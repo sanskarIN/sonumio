@@ -73,10 +73,11 @@ def test_packet_independent_exact_window_results(size):
     assert len(report.findings) == 1
     assert (report.findings[0].start_frame, report.findings[0].stop_frame) == (2048, 2304)
     assert report.windows[8].mono_retention < 1e-9
-    if size == 1:
-        test_packet_independent_exact_window_results.reference = report.as_dict()
-    else:
-        assert report.as_dict() == test_packet_independent_exact_window_results.reference
+    one_packet = StereoTimelineAccumulator(
+        48000, 2, plan=plan, expected_frames=4101,
+    )
+    one_packet.update(FramePacket(48000, 0, samples))
+    assert report.as_dict() == one_packet.finish().as_dict()
     assert not report.as_dict()["source_verified"]
 
 
@@ -151,10 +152,14 @@ def test_verified_wav_packet_size_identity(tmp_path, packet_size):
     )
     assert report.source_sha256 == digest
     assert report.as_dict()["protocol"] == FORMAT
-    if packet_size == 1:
-        test_verified_wav_packet_size_identity.reference = report.as_dict()
-    else:
-        assert report.as_dict() == test_verified_wav_packet_size_identity.reference
+    reference = inspect_verified_stereo_timeline(
+        source, expected_sha256=digest,
+        plan=StereoTimelinePlan(
+            window_frames=256, minimum_mono_retention=.8,
+            minimum_reference_rms=.01,
+        ), packet_frames=8192,
+    )
+    assert report.as_dict() == reference.as_dict()
 
 
 def test_file_authentication_failure_never_prints_json(tmp_path, capsys):
@@ -200,3 +205,64 @@ def test_preflight_parameter_validation_before_missing_file():
     for invalid in (0, True, 65_537):
         with pytest.raises(AudioContractError):
             inspect_verified_stereo_timeline("missing.wav", packet_frames=invalid)
+
+
+@pytest.mark.parametrize("frames,window_frames", [
+    (257, 64), (4097, 256), (12287, 1024), (3000, 512),
+])
+def test_seeded_independent_vector_norm_oracle(frames, window_frames):
+    """Check every window against a distinct L2-norm numerical formulation.
+
+    Includes silence, anti-phase, correlated samples and uncorrelated noise.
+    Never uses a WAV source or a learned model.
+    """
+    rng = np.random.default_rng(20261205 + frames)
+    values = rng.normal(0., 0.2, size=(2, frames)).astype(np.float32)
+    values[:, :min(frames, 64)] = 0
+    values[1, 512:min(frames, 1024)] = -values[0, 512:min(frames, 1024)]
+    values[1, 1024:min(frames, 1536)] = values[0, 1024:min(frames, 1536)]
+    values[1, -min(frames, 80):] *= .3
+
+    plan = StereoTimelinePlan(
+        window_frames=window_frames,
+        minimum_mono_retention=.4,
+        minimum_reference_rms=.01,
+    )
+    meter = StereoTimelineAccumulator(
+        48000, 2, plan=plan, expected_frames=frames,
+    )
+    # Deliberately irregular partitioning that cuts most analysis windows.
+    position = 0
+    while position < frames:
+        take = min(int(rng.integers(1, 127)), frames - position)
+        meter.update(FramePacket(48000, position, values[:, position:position + take]))
+        position += take
+    report = meter.finish()
+    assert report.frames == frames
+    assert len(report.windows) == (frames + window_frames - 1) // window_frames
+    expected_findings = []
+    for index, window in enumerate(report.windows):
+        start, stop = index * window_frames, min(frames, (index + 1) * window_frames)
+        left = values[0, start:stop].astype(np.float64)
+        right = values[1, start:stop].astype(np.float64)
+        norm = math.hypot(float(np.linalg.norm(left)), float(np.linalg.norm(right)))
+        reference_rms = norm / math.sqrt(2 * (stop - start))
+        mid_rms = float(np.linalg.norm(left + right)) / (2 * math.sqrt(stop - start))
+        side_rms = float(np.linalg.norm(left - right)) / (2 * math.sqrt(stop - start))
+        retention = mid_rms / reference_rms if reference_rms else None
+        usable = reference_rms >= .01
+        assert (window.start_frame, window.stop_frame) == (start, stop)
+        assert math.isclose(window.reference_rms, reference_rms, rel_tol=3e-13)
+        assert math.isclose(window.mid_rms, mid_rms, rel_tol=3e-13, abs_tol=1e-16)
+        assert math.isclose(window.side_rms, side_rms, rel_tol=3e-13, abs_tol=1e-16)
+        assert window.usable == usable
+        if retention is None:
+            assert window.mono_retention is None
+        else:
+            assert math.isclose(window.mono_retention, min(1., retention),
+                                rel_tol=3e-13, abs_tol=1e-16)
+        if usable and retention is not None and retention < .4:
+            expected_findings.append((start, stop))
+    assert [(finding.start_frame, finding.stop_frame)
+            for finding in report.findings] == expected_findings
+    assert report.as_dict()["source_verified"] is False
