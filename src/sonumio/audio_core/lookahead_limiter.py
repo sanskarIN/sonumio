@@ -17,6 +17,8 @@ from .errors import AudioContractError, AudioLimitError, AudioProcessingError
 
 MAX_LIMITER_FRAMES = 4_000_000
 MAX_LIMITER_BYTES = 128*1024*1024
+# Frame-local work tiles; attack and release still span the whole input.
+_LIMITER_TILE_FRAMES = 16_384
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,17 +94,26 @@ def limiter_envelope(peaks, sample_rate, settings=LookaheadSettings()):
     if not isinstance(settings, LookaheadSettings):
         raise AudioContractError("Expected LookaheadSettings")
     if (not isinstance(peaks, np.ndarray) or peaks.ndim != 1 or not len(peaks)
-            or peaks.dtype not in (np.float32, np.float64)
-            or not np.isfinite(peaks).all() or np.any(peaks < 0)):
+            or peaks.dtype not in (np.float32, np.float64)):
         raise AudioContractError("Expected finite nonnegative frame peaks")
     if len(peaks) > MAX_LIMITER_FRAMES or len(peaks)*32 > MAX_LIMITER_BYTES:
         raise AudioLimitError("Limiter envelope exceeds working budget")
-    peak = peaks.astype(np.float64, copy=False)
-    if float(peak.max()) <= settings.ceiling:
-        return np.ones(len(peak), dtype=np.float64)
-    required = np.ones(len(peak), dtype=np.float64)
-    over = peak > settings.ceiling
-    required[over] = settings.ceiling/peak[over]
+    # Reductions validate in constant extra space; do not read an oversized
+    # caller-owned view before enforcing the envelope budget.
+    minimum, maximum = float(peaks.min()), float(peaks.max())
+    if not math.isfinite(minimum) or not math.isfinite(maximum) or minimum < 0:
+        raise AudioContractError("Expected finite nonnegative frame peaks")
+    ceiling = settings.ceiling
+    required = np.ones(len(peaks), dtype=np.float64)
+    if maximum <= ceiling:
+        return required
+    for start in range(0, len(peaks), _LIMITER_TILE_FRAMES):
+        tile = slice(start, start + _LIMITER_TILE_FRAMES)
+        peak = peaks[tile]
+        # NumPy's float32 scalar promotion is not enough: explicitly keep
+        # the former binary64 division before applying the envelope passes.
+        np.divide(ceiling, peak, out=required[tile], where=peak > ceiling,
+                  dtype=np.float64)
     # For a maximum reduction R and H lookahead frames, the linear
     # attack can start at most H frames before its strongest event.
     lookahead = settings.lookahead_frames(sample_rate)
@@ -131,14 +142,25 @@ def limit_audio(audio, settings=LookaheadSettings()):
     estimate = audio.frames*(8*audio.channels*2+40)
     if audio.frames > MAX_LIMITER_FRAMES or estimate > MAX_LIMITER_BYTES:
         raise AudioLimitError("Offline limiter exceeds working-memory budget")
-    source = audio.samples.astype(np.float64)
-    peaks = np.max(np.abs(source), axis=0)
+    source = audio.samples
+    peaks = np.empty(audio.frames, dtype=np.float32)
+    for start in range(0, audio.frames, _LIMITER_TILE_FRAMES):
+        tile = slice(start, start + _LIMITER_TILE_FRAMES)
+        # Absolute value and maximum of finite float32 input are exact.
+        np.max(np.abs(source[:, tile]), axis=0, out=peaks[tile])
     source_peak = float(peaks.max())
     gain = limiter_envelope(peaks, audio.sample_rate, settings)
-    output = (source*gain).astype(np.float32)
-    if not np.isfinite(output).all():
-        raise AudioProcessingError("Limiter output is nonfinite")
-    output_peak = float(np.max(np.abs(output)))
+    del peaks
+    output = np.empty_like(source)
+    output_peak = 0.
+    for start in range(0, audio.frames, _LIMITER_TILE_FRAMES):
+        tile = slice(start, start + _LIMITER_TILE_FRAMES)
+        rendered = output[:, tile]
+        np.multiply(source[:, tile], gain[tile], out=rendered, dtype=np.float64)
+        peak = float(np.max(np.abs(rendered)))
+        if not math.isfinite(peak):
+            raise AudioProcessingError("Limiter output is nonfinite")
+        output_peak = max(output_peak, peak)
     if output_peak > settings.ceiling:
         # The cap is a float32 value; a correctly rounded multiplication
         # cannot exceed it when the exact product is within half an ULP.
