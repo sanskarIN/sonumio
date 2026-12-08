@@ -14,13 +14,14 @@ import numpy as np
 
 from .errors import AudioContractError, AudioIntegrityError, AudioLimitError
 from .streaming import FramePacket
-from .stereo_band_spectrum import REFERENCE_RATE, MAX_FRAME_COUNT, MAX_PACKET_FRAMES
+from .stereo_band_spectrum import REFERENCE_RATE, MAX_PACKET_FRAMES
 from .wave_reader import WavPacketReader
 
 FORMAT = "sonumio-verified-stereo-temporal-timeline-v1"
 MAX_WINDOWS = 4096
 MIN_WINDOW_FRAMES = 64
 MAX_WINDOW_FRAMES = 8192
+MAX_TIMELINE_FRAMES = MAX_WINDOWS * MAX_WINDOW_FRAMES
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +126,7 @@ class StereoTimelineAccumulator:
             raise AudioContractError("Expected exact StereoTimelinePlan")
         if expected_frames is not None and (
                 type(expected_frames) is not int
-                or not 1 <= expected_frames <= MAX_FRAME_COUNT):
+                or not 1 <= expected_frames <= MAX_TIMELINE_FRAMES):
             raise AudioContractError("Invalid timeline expected PCM frame count")
         if (expected_frames is not None and
                 (expected_frames + plan.window_frames - 1) // plan.window_frames > MAX_WINDOWS):
@@ -187,7 +188,7 @@ class StereoTimelineAccumulator:
         if not 1 <= packet.frames <= MAX_PACKET_FRAMES:
             raise AudioLimitError("Stereo timeline packet length exceeded")
         total = self.frames_seen + packet.frames
-        if (total > MAX_FRAME_COUNT
+        if (total > MAX_TIMELINE_FRAMES
                 or self.expected_frames is not None and total > self.expected_frames):
             raise AudioLimitError("Stereo timeline exceeds frame budget")
         if (total + self.plan.window_frames - 1) // self.plan.window_frames > MAX_WINDOWS:
@@ -221,15 +222,28 @@ class StereoTimelineAccumulator:
 def inspect_verified_stereo_timeline(
         path: str | Path, *, expected_sha256: str | None = None,
         plan: StereoTimelinePlan = StereoTimelinePlan(),
-        packet_frames: int = 8192) -> StereoTimelineReport:
-    """Verify the *entire* canonical WAV before returning numerical evidence."""
+        packet_frames: int = 8192,
+        adaptive_window: bool = False) -> StereoTimelineReport:
+    """Verify the *entire* canonical WAV before returning numerical evidence.
+
+    With adaptive_window, widen the plan only as much as needed to report
+    the source in at most MAX_WINDOWS fixed, nonoverlapping windows.
+    """
     if type(plan) is not StereoTimelinePlan:
         raise AudioContractError("Expected exact StereoTimelinePlan")
     if type(packet_frames) is not int or not 1 <= packet_frames <= MAX_PACKET_FRAMES:
         raise AudioContractError("Invalid timeline packet size")
+    if type(adaptive_window) is not bool:
+        raise AudioContractError("adaptive_window must be a boolean")
     with WavPacketReader(
         path, expected_sha256=expected_sha256, packet_frames=packet_frames,
     ) as reader:
+        if adaptive_window:
+            required = (reader.info.frames + MAX_WINDOWS - 1) // MAX_WINDOWS
+            if required > MAX_WINDOW_FRAMES:
+                raise AudioLimitError("Stereo timeline window capacity exceeded")
+            if required > plan.window_frames:
+                plan = replace(plan, window_frames=required)
         meter = StereoTimelineAccumulator(
             reader.info.sample_rate, reader.info.channels,
             plan=plan, expected_frames=reader.info.frames,

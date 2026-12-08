@@ -266,3 +266,72 @@ def test_seeded_independent_vector_norm_oracle(frames, window_frames):
     assert [(finding.start_frame, finding.stop_frame)
             for finding in report.findings] == expected_findings
     assert report.as_dict()["source_verified"] is False
+
+
+def test_adaptive_windows_preserve_short_reports_and_require_boolean(tmp_path):
+    path = tmp_path / "short.wav"
+    digest = wav(path, pcm())
+    fixed = inspect_verified_stereo_timeline(path, expected_sha256=digest)
+    automatic = inspect_verified_stereo_timeline(
+        path, expected_sha256=digest, adaptive_window=True,
+    )
+    assert automatic == fixed
+    with pytest.raises(AudioContractError, match="must be a boolean"):
+        inspect_verified_stereo_timeline("missing.wav", adaptive_window=1)
+
+
+def test_cli_adaptive_and_fixed_windows_are_exclusive(capsys):
+    with pytest.raises(SystemExit) as failure:
+        main(["missing.wav", "--window-frames", "2048", "--adaptive-window"])
+    assert failure.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "not allowed" in output.err
+
+
+def test_verified_five_minute_mix_adapts_with_no_dropped_tail(tmp_path, capsys):
+    source = tmp_path / "long mix.wav"
+    rate = 48_000
+    frames = 300 * rate
+    out_of_phase_frames = 4096
+    with wave.open(str(source), "wb") as writer:
+        writer.setparams((2, 2, rate, frames, "NONE", "not compressed"))
+        one_second = b"\x00\x20\x00\x20" * rate
+        for _ in range(299):
+            writer.writeframesraw(one_second)
+        writer.writeframesraw(one_second[:(rate - out_of_phase_frames) * 4])
+        writer.writeframesraw(b"\x00\x20\x00\xe0" * out_of_phase_frames)
+    with source.open("rb") as reader:
+        digest = hashlib.file_digest(reader, "sha256").hexdigest()
+
+    assert main([str(source)]) == 2
+    failure = capsys.readouterr()
+    assert not failure.out and "capacity exceeded" in failure.err
+
+    command = [
+        str(source), "--adaptive-window", "--expected-sha256", digest,
+        "--min-mono-retention", ".9", "--fail-on-warnings",
+    ]
+    assert main(command) == 1
+    output = capsys.readouterr()
+    assert not output.err
+    data = json.loads(output.out)
+    assert data["source_verified"] and data["source_sha256"] == digest
+    assert data["frames"] == frames
+    assert data["window_frames"] == 3516
+    assert data["window_count"] == 4096
+    assert data["windows"][0]["start_frame"] == 0
+    assert data["windows"][-1]["stop_frame"] == frames
+    assert data["findings"][-1]["stop_frame"] == frames
+    assert data["findings"][-1]["measured"] == 0.0
+
+    assert main(command + ["--packet-frames", "65536"]) == 1
+    assert capsys.readouterr().out == output.out
+    fixed = [option for option in command if option != "--adaptive-window"]
+    assert main(fixed + ["--window-frames", "3516"]) == 1
+    assert capsys.readouterr().out == output.out
+
+    wrong_hash = [("0" * 64 if option == digest else option) for option in command]
+    assert main(wrong_hash) == 2
+    failure = capsys.readouterr()
+    assert not failure.out and "SHA256 mismatch" in failure.err
