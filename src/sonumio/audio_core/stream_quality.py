@@ -90,19 +90,34 @@ class StreamingQualityAccumulator:
                 or self.expected_frames is not None
                 and total > self.expected_frames):
             raise AudioLimitError("Quality packets exceed declared duration")
-        # Float64 accumulation avoids large float32 reductions across long WAVs.
-        data = packet.samples.astype(np.float64)
-        absolute = np.abs(data)
-        self._channel_sums += np.sum(data, axis=1, dtype=np.float64)
-        self._channel_squared_sums += np.sum(data * data, axis=1, dtype=np.float64)
-        self._peak = max(self._peak, float(np.max(absolute)))
-        self._clipped += int(np.count_nonzero(absolute >= 1.0))
-        self._active += int(np.count_nonzero(
-            np.max(absolute, axis=0) > self._activity_floor
-        ))
+        # Keep the same float64 reduction for each complete channel row,
+        # but reuse one row and two masks instead of three float64 PCM planes.
+        # In particular, compare activity in float64: rounding the configured
+        # threshold to float32 can misclassify samples exactly at that edge.
+        row = np.empty(packet.frames, dtype=np.float64)
+        mask = np.empty(packet.frames, dtype=np.bool_)
+        active = np.zeros(packet.frames, dtype=np.bool_)
+        peak = initial = final = 0.0
+        clipped = 0
+        for channel, samples in enumerate(packet.samples):
+            np.copyto(row, samples)
+            self._channel_sums[channel] += np.sum(row, dtype=np.float64)
+            np.abs(row, out=row)
+            peak = max(peak, float(np.max(row)))
+            initial = max(initial, float(row[0]))
+            final = max(final, float(row[-1]))
+            np.greater_equal(row, 1.0, out=mask)
+            clipped += int(np.count_nonzero(mask))
+            np.greater(row, self._activity_floor, out=mask)
+            np.logical_or(active, mask, out=active)
+            np.square(row, out=row)
+            self._channel_squared_sums[channel] += np.sum(row, dtype=np.float64)
+        self._peak = max(self._peak, peak)
+        self._clipped += clipped
+        self._active += int(np.count_nonzero(active))
         if self._initial_boundary is None:
-            self._initial_boundary = float(np.max(absolute[:, 0]))
-        self._final_boundary = float(np.max(absolute[:, -1]))
+            self._initial_boundary = initial
+        self._final_boundary = final
         self.frames = total
 
     def finalize(self) -> QualityReport:

@@ -6,6 +6,7 @@ PRs need not include this test, and a green feature PR is not merge approval.
 from __future__ import annotations
 
 import importlib
+import json
 from pathlib import Path
 import tomllib
 
@@ -19,9 +20,13 @@ def _scripts() -> dict[str, str]:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
 
 
-def test_project_retains_source_only_release_version():
-    document = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert document["project"]["version"] == "0.0.3"
+def test_source_only_release_candidate_versions_match():
+    from sonumio import __version__
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    web = json.loads((ROOT / "web" / "package.json").read_text(encoding="utf-8"))
+    assert project["version"] == __version__ == web["version"] == "0.0.4"
+    assert web["private"] is True
 
 
 @pytest.mark.parametrize("script", [

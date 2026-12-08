@@ -62,6 +62,13 @@ is described in [v0.0.4 installed-CLI qualification](docs/V004_INSTALLED_STEREO_
 Manual music listening, owner review, staged integration and release approval
 remain mandatory before merging or tagging v0.0.4.
 
+## v0.0.4 source-only target
+
+The next source-only pre-release targets **10 December 2026**. The source
+version identifies the candidate; it does not mean a GitHub pre-release has
+been published. See the [release checklist](docs/V0_0_4_SOURCE_TARGET.md)
+for exact-commit verification and publication gates.
+
 Generate a local procedural demo and its verification report:
 
 ```bash
