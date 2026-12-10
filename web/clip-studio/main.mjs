@@ -148,7 +148,7 @@ function selectClip(name) {
     paintArrangement();
 }
 
-function syncSession(fresh = false) {
+function syncSession(fresh = false, preferredSource = null) {
     const current = model();
     if (!current) {
         $('session-info').textContent = 'No open session';
@@ -170,7 +170,7 @@ function syncSession(fresh = false) {
     $('session-info').textContent = 'Revision ' + client.current.revision + ' · ' + current.sample_rate +
         ' Hz · ' + current.channels + ' channels · ' + current.frames + ' frames · ' +
         current.clips.length + ' clips · SHA256 ' + client.current.archive_sha256;
-    setOptions('source', current.assets);
+    setOptions('source', current.assets, preferredSource);
     for (const id of ['destination-track', 'track', 'move-track']) setOptions(id, current.tracks);
     setOptions('preview-track', current.tracks, null, 'Master mix');
     setOptions('clip', current.clips, state.selected);
@@ -208,14 +208,15 @@ async function run(task, description) {
     }
 }
 
-async function mutate(task) {
+async function mutate(task, preferredSource = null) {
     const before = {bytes: await client.archive(), digest: client.current.archive_sha256};
     await task();
-    if (before.digest !== client.current.archive_sha256) {
+    const changed = before.digest !== client.current.archive_sha256;
+    if (changed) {
         history.record(before);
         resetAnalysis();
     }
-    syncSession();
+    syncSession(false, changed ? preferredSource : null);
 }
 
 function listen(id, task, description) {
@@ -261,7 +262,8 @@ $('import').addEventListener('change', () => {
     const file = $('import').files[0];
     $('import').value = '';
     if (!file) return;
-    run(() => mutate(() => client.importWav(file, $('source-name').value)), 'Verifying and importing local PCM…');
+    const name = $('source-name').value;
+    run(() => mutate(() => client.importWav(file, name), name), 'Verifying and importing local PCM…');
 });
 
 listen('save', async () => download(await client.archive(), 'application/zip', 'clip-session.zip'), 'Exporting verified ZIP…');
