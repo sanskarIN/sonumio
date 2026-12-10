@@ -12,6 +12,12 @@ from hashlib import sha256
 from pathlib import Path
 
 from .errors import AudioContractError, AudioIntegrityError, AudioLimitError
+from .interpolated_peak import (
+    InterpolatedPeakAccumulator, InterpolatedPeakReport, PeakEstimateSettings,
+    MAX_PACKET_FRAMES as MAX_PEAK_PACKET_FRAMES,
+    MAX_PRODUCTS as MAX_PEAK_PRODUCTS,
+)
+from .streaming import FramePacket
 from .sample_mix_archive import preflight_mix_archive, publish_mix_archive, VerifiedMixArchive
 from .sample_mix_graph import MAX_GRAPH_WORK
 from .sample_mix_io import MixRecipe
@@ -43,10 +49,11 @@ class StreamLimits:
     maximum_quiet_frames: int | None = None
     minimum_correlation: float | None = None
     correlation_minimum_rms: float = .0001
+    maximum_estimated_peak: float | None = None
 
     def __post_init__(self) -> None:
         _number(self.maximum_peak, "maximum peak", 0, MAX_FLOAT32)
-        for name in ("minimum_rms", "maximum_rms", "maximum_abs_dc", "quiet_peak"):
+        for name in ("minimum_rms", "maximum_rms", "maximum_abs_dc", "quiet_peak", "maximum_estimated_peak"):
             value = getattr(self, name)
             if value is not None:
                 _number(value, name, 0, MAX_FLOAT32)
@@ -94,7 +101,11 @@ class MixQualityPolicy:
             raise SequenceError("duplicate quality stream rule")
 
     def encode(self) -> bytes:
-        raw = _json({"format": FORMAT, **asdict(self)})
+        document = {"format": FORMAT, **asdict(self)}
+        for rule in document["rules"]:
+            if rule["limits"]["maximum_estimated_peak"] is None:
+                del rule["limits"]["maximum_estimated_peak"]
+        raw = _json(document)
         if len(raw) > MAX_POLICY_BYTES:
             raise AudioLimitError("mix quality policy exceeds byte budget")
         return raw
@@ -138,24 +149,42 @@ class StreamQualityReport:
     quiet_regions: tuple[FrameRegion, ...]
     correlation_bins_checked: int
     correlation_bins_skipped: int
+    estimated_intersample_peak: float | None = None
 
     @property
     def passed(self) -> bool:
         return not self.findings
 
     def as_dict(self, *, include_bins: bool = False) -> dict:
-        return {"node": self.node, "limits": asdict(self.limits), "passed": self.passed,
-                "waveform": self.waveform.as_dict(include_bins=include_bins),
-                "findings": [asdict(finding) for finding in self.findings],
-                "quiet_regions": [asdict(region) for region in self.quiet_regions],
-                "correlation_bins_checked": self.correlation_bins_checked,
-                "correlation_bins_skipped": self.correlation_bins_skipped}
+        limits = asdict(self.limits)
+        if limits["maximum_estimated_peak"] is None:
+            del limits["maximum_estimated_peak"]
+        report = {"node": self.node, "limits": limits, "passed": self.passed,
+                  "waveform": self.waveform.as_dict(include_bins=include_bins),
+                  "findings": [asdict(finding) for finding in self.findings],
+                  "quiet_regions": [asdict(region) for region in self.quiet_regions],
+                  "correlation_bins_checked": self.correlation_bins_checked,
+                  "correlation_bins_skipped": self.correlation_bins_skipped}
+        if self.estimated_intersample_peak is not None:
+            report["estimated_intersample_peak"] = self.estimated_intersample_peak
+            report["certified_true_peak"] = False
+        return report
 
 
-def evaluate_quality(rule: QualityRule, waveform: WaveformReport) -> StreamQualityReport:
+def evaluate_quality(rule: QualityRule, waveform: WaveformReport, *,
+                     peak_report: InterpolatedPeakReport | None = None) -> StreamQualityReport:
     if type(rule) is not QualityRule or type(waveform) is not WaveformReport:
         raise SequenceError("expected quality rule and waveform measurement")
     limits = rule.limits
+    if limits.maximum_estimated_peak is not None and peak_report is None:
+        raise SequenceError("estimated intersample peak report required by quality policy")
+    if peak_report is not None and (
+        peak_report.sample_rate != waveform.sample_rate
+        or peak_report.channels != len(waveform.channels)
+        or peak_report.frames != waveform.region.frames
+        or any(location.channel != i for i, location in enumerate(peak_report.channel_peaks))
+    ):
+        raise SequenceError("peak report does not match waveform clock or channels")
     if limits.minimum_correlation is not None and len(waveform.channels) != 2:
         raise SequenceError("stereo correlation policy requires stereo PCM")
     findings = []
@@ -169,6 +198,13 @@ def evaluate_quality(rule: QualityRule, waveform: WaveformReport) -> StreamQuali
         for code, measured, limit, minimum in measures:
             if limit is not None and (measured < limit if minimum else measured > limit):
                 findings.append(QualityFinding(code, measured, limit, channel.channel, waveform.region))
+        if limits.maximum_estimated_peak is not None:
+            measured = peak_report.channel_peaks[channel.channel].amplitude
+            if measured > limits.maximum_estimated_peak:
+                findings.append(QualityFinding(
+                    "estimated-intersample-peak", measured, limits.maximum_estimated_peak,
+                    channel.channel, waveform.region,
+                ))
     quiet = []
     checked = skipped = 0
     for item in waveform.bins:
@@ -192,7 +228,10 @@ def evaluate_quality(rule: QualityRule, waveform: WaveformReport) -> StreamQuali
         for region in quiet:
             if region.frames > limits.maximum_quiet_frames:
                 findings.append(QualityFinding("quiet-span", region.frames, limits.maximum_quiet_frames, region=region))
-    return StreamQualityReport(rule.node, limits, waveform, tuple(findings), tuple(quiet), checked, skipped)
+    return StreamQualityReport(
+        rule.node, limits, waveform, tuple(findings), tuple(quiet), checked, skipped,
+        None if peak_report is None else peak_report.estimated_peak,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,15 +245,27 @@ class MixQualityReport:
         return all(stream.passed for stream in self.streams)
 
     def as_dict(self, *, include_bins: bool = False) -> dict:
-        return {"protocol": "sonumio-mix-quality-report-v1", "recipe_sha256": self.recipe_sha256,
-                "policy_sha256": self.policy_sha256, "passed": self.passed,
-                "streams": [stream.as_dict(include_bins=include_bins) for stream in self.streams],
-                "stage": "post-fader-pre-encoding", "true_peak_measured": False,
-                "loudness_lufs_measured": False, "perceptual_quality_verified": False}
+        report = {"protocol": "sonumio-mix-quality-report-v1", "recipe_sha256": self.recipe_sha256,
+                  "policy_sha256": self.policy_sha256, "passed": self.passed,
+                  "streams": [stream.as_dict(include_bins=include_bins) for stream in self.streams],
+                  "stage": "post-fader-pre-encoding", "true_peak_measured": False,
+                  "loudness_lufs_measured": False, "perceptual_quality_verified": False}
+        if any(s.estimated_intersample_peak is not None for s in self.streams):
+            report["finite_sinc_peak_estimate_measured"] = True
+        return report
 
     @property
     def sha256(self) -> str:
         return sha256(_json(self.as_dict(include_bins=True))).hexdigest()
+
+
+def update_peak_meter(meter: InterpolatedPeakAccumulator, samples, start_frame: int) -> None:
+    """Feed region-relative PCM positions to the bounded finite-sinc estimator."""
+    for local in range(0, samples.shape[1], MAX_PEAK_PACKET_FRAMES):
+        meter.update(FramePacket(
+            meter.sample_rate, start_frame + local,
+            samples[:, local:local + MAX_PEAK_PACKET_FRAMES],
+        ))
 
 
 def inspect_mix_quality(bundle: VerifiedSampleBundle, recipe: MixRecipe,
@@ -234,13 +285,30 @@ def inspect_mix_quality(bundle: VerifiedSampleBundle, recipe: MixRecipe,
     if (policy.bins * 2 + channels * 6) * len(policy.rules) > MAX_QUALITY_FINDINGS:
         raise AudioLimitError("quality analysis exceeds potential finding budget")
     plan = WaveformPlan(recipe.options.region, policy.bins)
+    settings = PeakEstimateSettings()
+    count = sum(rule.limits.maximum_estimated_peak is not None for rule in policy.rules)
+    if count * settings.work(channels, plan.region.frames) > MAX_PEAK_PRODUCTS:
+        raise AudioLimitError("combined peak estimation exceeds work budget")
     prepared = PreparedMix(bundle.project, bundle.sources, recipe.graph, recipe.options)
     meters = {rule.node: WaveformAccumulator(bundle.project.sample_rate, channels, plan) for rule in policy.rules}
+    peaks = {
+        rule.node: InterpolatedPeakAccumulator(
+            bundle.project.sample_rate, channels, settings=settings,
+            expected_frames=plan.region.frames,
+        )
+        for rule in policy.rules if rule.limits.maximum_estimated_peak is not None
+    }
     for block in prepared.blocks():
         available = {None: block.audio, **dict(block.nodes)}
         for name, meter in meters.items():
             meter.push(block.region.start, available[name])
-    streams = tuple(evaluate_quality(rule, meters[rule.node].finish()) for rule in policy.rules)
+        for name, meter in peaks.items():
+            update_peak_meter(meter, available[name].samples,
+                              block.region.start - plan.region.start)
+    peak_reports = {name: meter.finish() for name, meter in peaks.items()}
+    streams = tuple(evaluate_quality(
+        rule, meters[rule.node].finish(), peak_report=peak_reports.get(rule.node),
+    ) for rule in policy.rules)
     return MixQualityReport(recipe.sha256, policy.sha256, streams)
 
 

@@ -11,11 +11,18 @@ from hashlib import sha256
 from pathlib import Path
 
 from .errors import AudioContractError, AudioIntegrityError, AudioLimitError
+from .interpolated_peak import (
+    InterpolatedPeakAccumulator, PeakEstimateSettings,
+    MAX_PRODUCTS as MAX_PEAK_PRODUCTS,
+)
 from .sample_instrument_archive import InstrumentArchiveOptions, VerifiedInstrumentRenderArchive, publish_instrument_render_archive
 from .sample_instrument_bundle import VerifiedInstrumentBundle
 from .sample_instrument_model import MAX_INSTRUMENTS
 from .sample_instrument_render import MAX_RENDER_WORK
-from .sample_mix_quality import QualityRule, StreamLimits, StreamQualityReport, evaluate_quality, MAX_QUALITY_FINDINGS
+from .sample_mix_quality import (
+    QualityRule, StreamLimits, StreamQualityReport, evaluate_quality,
+    MAX_QUALITY_FINDINGS, update_peak_meter,
+)
 from .sample_preview_waveform import WaveformAccumulator, WaveformPlan, MAX_TOTAL_BIN_CHANNELS
 from .sample_sequence import SequenceError, _integer, _tuple
 from .sample_sequence_io import _array, _object
@@ -39,7 +46,11 @@ class InstrumentQualityPolicy:
         if len({r.node for r in self.rules})!=len(self.rules): raise SequenceError('duplicate instrument quality stream')
 
     def encode(self):
-        data=_json({'format':FORMAT,**asdict(self)})
+        document={'format':FORMAT,**asdict(self)}
+        for rule in document['rules']:
+            if rule['limits']['maximum_estimated_peak'] is None:
+                del rule['limits']['maximum_estimated_peak']
+        data=_json(document)
         if len(data)>MAX_QUALITY_BYTES: raise AudioLimitError('quality policy exceeds byte cap')
         return data
 
@@ -69,9 +80,13 @@ class InstrumentQualityReport:
     def passed(self): return all(s.passed for s in self.streams)
 
     def as_dict(self,*,include_bins=False):
-        return {'protocol':'sonumio-instrument-quality-report-v1','bundle_sha256':self.bundle_sha256,
+        report={'protocol':'sonumio-instrument-quality-report-v1','bundle_sha256':self.bundle_sha256,
             'policy_sha256':self.policy_sha256,'passed':self.passed,'streams':[s.as_dict(include_bins=include_bins) for s in self.streams],
-            'stage':'pre-encoding-float32','true_peak_measured':False,'loudness_lufs_measured':False,'perceptual_quality_verified':False}
+            'stage':'pre-encoding-float32','true_peak_measured':False,
+            'loudness_lufs_measured':False,'perceptual_quality_verified':False}
+        if any(s.estimated_intersample_peak is not None for s in self.streams):
+            report['finite_sinc_peak_estimate_measured']=True
+        return report
 
     @property
     def digest(self): return sha256(_json(self.as_dict(include_bins=True))).hexdigest()
@@ -91,12 +106,26 @@ def inspect_instrument_quality(bundle:VerifiedInstrumentBundle,policy:Instrument
     if (policy.bins*2+channels*6)*len(policy.rules)>MAX_QUALITY_FINDINGS:
         raise AudioLimitError('instrument quality exceeds finding budget')
     plan=WaveformPlan(policy.region,policy.bins)
+    settings=PeakEstimateSettings()
+    count=sum(rule.limits.maximum_estimated_peak is not None for rule in policy.rules)
+    if count*settings.work(channels,policy.region.frames)>MAX_PEAK_PRODUCTS:
+        raise AudioLimitError("combined instrument peak estimation exceeds work budget")
     meters={r.node:WaveformAccumulator(prepared.compiled.sample_rate,channels,plan) for r in policy.rules}
+    peaks={r.node:InterpolatedPeakAccumulator(
+        prepared.compiled.sample_rate,channels,settings=settings,expected_frames=policy.region.frames
+    ) for r in policy.rules if r.limits.maximum_estimated_peak is not None}
     for block in prepared.iter_blocks(policy.region,block_frames=block_frames,retain_parts=retained):
         for name,meter in meters.items():
             packet=block.master if name is None else block.parts[name]
             meter.push(packet.start_frame,packet.as_buffer())
-    return InstrumentQualityReport(bundle.archive_sha256,policy.digest,tuple(evaluate_quality(r,meters[r.node].finish()) for r in policy.rules))
+        for name,meter in peaks.items():
+            packet=block.master if name is None else block.parts[name]
+            update_peak_meter(meter,packet.samples,packet.start_frame-policy.region.start)
+    peak_reports={name:meter.finish() for name,meter in peaks.items()}
+    return InstrumentQualityReport(bundle.archive_sha256,policy.digest,tuple(
+        evaluate_quality(r,meters[r.node].finish(),peak_report=peak_reports.get(r.node))
+        for r in policy.rules
+    ))
 
 
 @dataclass(frozen=True,slots=True)
