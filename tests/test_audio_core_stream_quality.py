@@ -521,3 +521,50 @@ def test_integer_pcm_rails_count_each_channel_once_across_packet_boundaries(
     assert lower.pcm_rails is not None
     assert lower.pcm_rails.passed is False
     assert lower.inspection_policy_passed is False
+
+
+@pytest.mark.parametrize("channels", [1, 2, 3, 8])
+@pytest.mark.parametrize("packet_sizes", [(1, 15, 128, 1031), (7, 127, 769)])
+def test_working_row_preserves_original_float64_reductions(channels, packet_sizes):
+    rng = np.random.default_rng(48213)
+    limits = QualityLimits(activity_floor_dbfs=-37.47)
+    floor = 10 ** (limits.activity_floor_dbfs / 20.0)
+    edge = np.float32(floor)
+    accum = StreamingQualityAccumulator(48000, channels, limits=limits)
+    offset = 0
+    sums = np.zeros(channels, dtype=np.float64)
+    squares = np.zeros(channels, dtype=np.float64)
+    active = clipped = 0
+    peak = initial = final = 0.0
+    for frames in packet_sizes:
+        data = rng.normal(0, .65, (channels, frames)).astype(np.float32)
+        data[0, 0] = edge
+        if frames >= 7:
+            data[:, 1:7] = [np.nextafter(edge, np.float32(0)), -edge,
+                            np.nextafter(edge, np.float32(np.inf)),
+                            -0.0, 1.0, -1.0]
+        packet = FramePacket(48000, offset, data)
+        original = packet.samples.tobytes()
+        # Independent literal reference to the previous full-matrix math.
+        wide = packet.samples.astype(np.float64)
+        absolute = np.abs(wide)
+        sums += np.sum(wide, axis=1, dtype=np.float64)
+        squares += np.sum(wide * wide, axis=1, dtype=np.float64)
+        active += int(np.count_nonzero(np.max(absolute, axis=0) > floor))
+        clipped += int(np.count_nonzero(absolute >= 1.0))
+        peak = max(peak, float(np.max(absolute)))
+        if offset == 0:
+            initial = float(np.max(absolute[:, 0]))
+        final = float(np.max(absolute[:, -1]))
+        accum.update(packet)
+        assert packet.samples.tobytes() == original
+        offset += frames
+    assert accum._channel_sums.tobytes() == sums.tobytes()
+    assert accum._channel_squared_sums.tobytes() == squares.tobytes()
+    assert (accum._active, accum._clipped) == (active, clipped)
+    assert (accum._peak, accum._initial_boundary, accum._final_boundary) == (
+        peak, initial, final,
+    )
+    report = accum.finalize()
+    assert report.active_fraction == active / offset
+    assert report.clipping_fraction == clipped / (channels * offset)

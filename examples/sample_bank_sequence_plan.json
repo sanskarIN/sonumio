@@ -1,0 +1,32 @@
+{
+  "schema": "sonumio-sample-bank-sequence-v1",
+  "tempo": {
+    "ticks_per_quarter": 480,
+    "points": [
+      {"tick": 0, "microseconds_per_quarter": 500000},
+      {"tick": 960, "microseconds_per_quarter": 600000}
+    ]
+  },
+  "end_tick": 1920,
+  "seed": 42,
+  "tail_frames": 400,
+  "channels": 2,
+  "gain": 0.5,
+  "patterns": [
+    {
+      "id": "pulse",
+      "length_ticks": 480,
+      "swing_grid_ticks": 120,
+      "swing_ppm": 250000,
+      "steps": [
+        {"id": "low", "tick": 0, "slice_index": 0, "velocity": 0.8, "pan": -0.25},
+        {"id": "high", "tick": 240, "slice_index": 1, "velocity": 0.7, "pan": 0.25},
+        {"id": "accent", "tick": 360, "slice_index": 1, "velocity": 0.4,
+         "probability_ppm": 600000, "rate": 2, "ratchets": 2, "ratchet_spacing_ticks": 30}
+      ]
+    }
+  ],
+  "placements": [
+    {"id": "verse", "pattern_id": "pulse", "start_tick": 0, "repeats": 4}
+  ]
+}
