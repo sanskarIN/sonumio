@@ -146,7 +146,11 @@ def envelope(frames: int, *, fade_in: int = 0, fade_out: int = 0,
 
 def overlap_envelope(window: np.ndarray, hops: int, *,
                      periods: int = 6, square: bool = False) -> np.ndarray:
-    """Return overlap-sum normalization for an interior periodic segment."""
+    """Return at least one fully covered hop of periodic overlap sums.
+
+    The result contains max(1, periods - 3) repetitions of all hop phases,
+    beginning at phase zero. Start/end transients are not included.
+    """
     if (not isinstance(window, np.ndarray) or window.ndim != 1
             or window.dtype not in (np.dtype("float32"), np.dtype("float64"))
             or not np.isfinite(window).all() or len(window) == 0
@@ -156,14 +160,17 @@ def overlap_envelope(window: np.ndarray, hops: int, *,
     span = len(window) + periods * hops
     if span * 8 > MAX_BYTES:
         raise AudioLimitError("Window overlap exceeds memory budget")
-    output = np.zeros(span, dtype=np.float64)
+    # At phase p, every contributing tap has index p + k*hops.
+    # Sum those taps directly; a fixed warm-up can omit taps when a window
+    # spans many hops, and cannot reliably distinguish COLA from a ramp.
     w = np.asarray(window, dtype=np.float64)
     if square:
         w = w ** 2
-    for i in range(periods + 1):
-        start = i * hops
-        output[start:start + len(w)] += w
-    return output[hops * 2:hops * (periods - 1)]
+    full, tail = divmod(len(w), hops)
+    phase_sums = w[:full * hops].reshape(full, hops).sum(axis=0)
+    if tail:
+        phase_sums[:tail] += w[full * hops:]
+    return np.tile(phase_sums, max(1, periods - 3))
 
 
 def validate_cola(window: np.ndarray, hop: int, *,
