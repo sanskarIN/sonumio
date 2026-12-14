@@ -157,16 +157,6 @@ def decode_wav_bytes(encoded: bytes, *,
                        source_note=source_note)
 
 
-def _riff_chunk(kind: bytes, content: bytes) -> bytes:
-    if not isinstance(kind, bytes) or len(kind) != 4:
-        raise AudioContractError("Invalid four-byte RIFF identifier")
-    if len(content) >= (1 << 32):
-        raise AudioLimitError("RIFF chunk size overflow")
-    return kind + struct.pack("<I", len(content)) + content + (
-        b"\x00" if len(content) & 1 else b""
-    )
-
-
 def encode_wav_bytes(buffer: AudioBuffer, *,
                      settings: QuantizationSettings | None = None) -> bytes:
     if not isinstance(buffer, AudioBuffer):
@@ -179,15 +169,22 @@ def encode_wav_bytes(buffer: AudioBuffer, *,
     rate = buffer.sample_rate
     bits = settings.bits
     align = channels * bits // 8
-    payload = encode_pcm_bytes(buffer.samples, settings=settings)
-    if len(payload) != buffer.frames * align:
-        raise AudioFormatError("Encoder produced misaligned PCM payload")
-    fmt = struct.pack("<HHIIHH", 1, channels, rate,
-                      rate * align, align, bits)
-    raw = b"WAVE" + _riff_chunk(b"fmt ", fmt) + _riff_chunk(b"data", payload)
-    if len(raw) + 8 > MAX_WAV_BYTES:
+    data_bytes = buffer.frames * align
+    padding = data_bytes & 1
+    riff_size = 36 + data_bytes + padding
+    # Reject before allocating float64 quantization scratch or PCM payload.
+    if riff_size + 8 > MAX_WAV_BYTES or riff_size >= (1 << 32):
         raise AudioLimitError("Rendered WAVE output exceeds bounded transport")
-    return b"RIFF" + struct.pack("<I", len(raw)) + raw
+    payload = encode_pcm_bytes(buffer.samples, settings=settings)
+    if len(payload) != data_bytes:
+        raise AudioFormatError("Encoder produced misaligned PCM payload")
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", riff_size, b"WAVE", b"fmt ", 16, 1, channels, rate,
+        rate * align, align, bits, b"data", data_bytes,
+    )
+    # Join once: building nested RIFF chunks makes extra payload-sized copies.
+    return b"".join((header, payload, bytes(padding)))
 
 
 def read_wav_file(path: str | Path) -> AudioBuffer:

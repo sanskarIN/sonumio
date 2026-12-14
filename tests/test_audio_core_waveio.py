@@ -211,3 +211,37 @@ def test_resample_controls_and_invalid_ratios_rejected(sample):
     for values in ((0, 1), (1, 0), (100, 1), (1, 100)):
         with pytest.raises(AudioContractError):
             resample_ratio(sample, *values)
+
+
+@pytest.mark.parametrize("bits,channels,frames", [
+    (8, 1, 3), (8, 1, 4), (16, 2, 3), (24, 1, 3), (32, 2, 3),
+])
+def test_wav_transport_preflight_accounts_for_header_and_padding(
+    monkeypatch, bits, channels, frames,
+):
+    from sonumio.audio_core import waveio
+
+    audio = make_buffer(
+        np.tile(np.linspace(-.5, .5, frames, dtype=np.float32), (channels, 1)),
+        44100,
+    )
+    settings = QuantizationSettings(bits=bits)
+    encoded = encode_wav_bytes(audio, settings=settings)
+    data_bytes = frames * channels * (bits // 8)
+    padded_bytes = data_bytes + (data_bytes & 1)
+    assert len(encoded) == 44 + padded_bytes
+    assert struct.unpack_from("<I", encoded, 4)[0] == 36 + padded_bytes
+    assert struct.unpack_from("<I", encoded, 40)[0] == data_bytes
+    if data_bytes & 1:
+        assert encoded[-1:] == bytes(1)
+
+    monkeypatch.setattr(waveio, "MAX_WAV_BYTES", len(encoded))
+    assert encode_wav_bytes(audio, settings=settings) == encoded
+
+    def quantization_must_not_run(*args, **kwargs):
+        pytest.fail("Oversize output reached PCM quantization")
+
+    monkeypatch.setattr(waveio, "MAX_WAV_BYTES", len(encoded) - 1)
+    monkeypatch.setattr(waveio, "encode_pcm_bytes", quantization_must_not_run)
+    with pytest.raises(AudioLimitError, match="bounded transport"):
+        encode_wav_bytes(audio, settings=settings)
