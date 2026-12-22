@@ -1,0 +1,205 @@
+"""Strict score JSON, deterministic PCM encoding, and existing CLI registration."""
+from __future__ import annotations
+
+from dataclasses import fields
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import wave
+
+import numpy as np
+
+from .polyphonic_synthesis import (
+    MAX_BLOCK, MAX_NOTES, Envelope, Note, PolyphonicRenderer, Settings,
+    SynthesisError, Timbre, integer,
+)
+
+from .polyphonic_pitch import PitchPoint, MAX_PITCH_POINTS
+from .polyphonic_expression import ExpressionPoint, MAX_EXPRESSION_POINTS
+
+FORMAT = 'sonumio-polyphonic-score-v1'
+MAX_PLAN_BYTES = 1024*1024
+
+
+def _pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise SynthesisError(f'duplicate JSON key: {key}')
+        result[key] = value
+    return result
+
+
+def _constant(value):
+    raise SynthesisError(f'nonfinite JSON constant: {value}')
+
+
+def _object(value, name, allowed, required=()):
+    if type(value) is not dict:
+        raise SynthesisError(f'{name} must be an object')
+    if value.keys()-set(allowed) or set(required)-value.keys():
+        raise SynthesisError(f'{name}: unexpected or missing fields')
+    return value
+
+
+def _names(cls):
+    return {f.name for f in fields(cls)}
+
+
+def parse_plan(data):
+    if type(data) is not bytes or not 1 <= len(data) <= MAX_PLAN_BYTES:
+        raise SynthesisError('score JSON exceeds byte budget or is empty')
+    try:
+        obj = json.loads(data.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_constant)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise SynthesisError(f'invalid score JSON: {exc}') from exc
+    _object(obj,'score',('format','settings','notes','duration_frames','timbres'),('format','notes'))
+    if obj['format'] != FORMAT:
+        raise SynthesisError('unsupported score format')
+    settings = Settings(**_object(obj.get('settings',{}),'settings',_names(Settings)))
+    rows = obj['notes']
+    if type(rows) is not list or len(rows)>MAX_NOTES:
+        raise SynthesisError('notes must be a bounded array')
+    notes = []
+    for row in rows:
+        row = _object(row,'note',_names(Note),('identity','start','stop','key')).copy()
+        if 'pitch_curve' in row:
+            points = row['pitch_curve']
+            if type(points) is not list or len(points)>MAX_PITCH_POINTS:
+                raise SynthesisError('pitch_curve must be a bounded array')
+            row['pitch_curve'] = tuple(PitchPoint(**_object(point,'pitch point',_names(PitchPoint),_names(PitchPoint))) for point in points)
+        if 'expression_curve' in row:
+            points = row['expression_curve']
+            if type(points) is not list or len(points)>MAX_EXPRESSION_POINTS:
+                raise SynthesisError('expression_curve must be a bounded array')
+            row['expression_curve'] = tuple(ExpressionPoint(**_object(point,'expression point',
+                _names(ExpressionPoint),_names(ExpressionPoint))) for point in points)
+        notes.append(Note(**row))
+    timbres = {}
+    for name, row in _object(obj.get('timbres',{}),'timbres',('keys','pluck','pad','sine')).items():
+        row = _object(row,'timbre',_names(Timbre),_names(Timbre))
+        if type(row['amplitudes']) is not list:
+            raise SynthesisError('amplitudes must be an array')
+        env = Envelope(**_object(row['envelope'],'envelope',_names(Envelope)))
+        timbres[name] = Timbre(tuple(row['amplitudes']),row['damping'],row['damping_power'],row['brightness'],env)
+    if 'duration_frames' in obj and type(obj['duration_frames']) is not int:
+        raise SynthesisError('duration_frames must be an integer')
+    return PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),timbres=timbres)
+
+
+def _pcm24(block):
+    # Symmetric signed 24-bit rounding, no implicit clipping or dither.
+    if not np.isfinite(block).all() or np.any(np.abs(block)>1.):
+        raise SynthesisError('PCM would clip or is not finite')
+    codes = np.rint(block*8388607).astype(np.int32).ravel()
+    bytes24 = np.empty((codes.size,3),dtype=np.uint8)
+    for i in range(3):
+        bytes24[:,i] = (codes >> (8*i)) & 255
+    return bytes24.tobytes()
+
+
+def render_wav(renderer, block_frames=4096):
+    """Encode a complete canonical WAV; max 69,120,000 PCM bytes at 96k stereo."""
+    integer(block_frames,'block_frames',1,MAX_BLOCK)
+    if renderer.position or not renderer.frames:
+        raise SynthesisError('WAV export requires a fresh nonempty renderer')
+    dest = BytesIO()
+    settings = renderer.settings
+    with wave.open(dest,'wb') as out:
+        out.setnchannels(settings.channels)
+        out.setsampwidth(3)
+        out.setframerate(settings.sample_rate)
+        out.setnframes(renderer.frames)
+        for block in renderer.blocks(block_frames):
+            out.writeframesraw(_pcm24(block))
+    pcm_bytes = renderer.frames * settings.channels * 3
+    padding = pcm_bytes & 1
+    if padding:
+        # RIFF word-aligns chunks; data.ckSize excludes this pad byte.
+        dest.seek(0, 2)
+        dest.write(b'\0')
+        dest.seek(4)
+        dest.write((36 + pcm_bytes + padding).to_bytes(4, 'little'))
+    data = dest.getvalue()
+    # Validate geometry and actual payload length, not merely header values.
+    with wave.open(BytesIO(data),'rb') as check:
+        if (check.getnchannels(),check.getsampwidth(),check.getframerate(),check.getnframes()) != (
+                settings.channels,3,settings.sample_rate,renderer.frames):
+            raise SynthesisError('encoded WAV geometry mismatch')
+        if len(data) != 44 + pcm_bytes + padding:
+            raise SynthesisError('encoded WAV byte length mismatch')
+    report = {'protocol':'sonumio-polyphonic-render-v1','model_inference':False,
+              'sample_rate':settings.sample_rate,'channels':settings.channels,'frames':renderer.frames,
+              'duration_seconds':renderer.frames/settings.sample_rate,'seed':settings.seed,
+              'sha256':sha256(data).hexdigest(),'bits':24, 'gain_mode':settings.gain_mode,
+              'mix_gain':renderer.mix_gain, 'bandlimit_mode':settings.bandlimit_mode, **renderer.stats.summary()}
+    return data,report
+
+
+def render_audio_buffer(renderer, block_frames=4096):
+    """Bridge into Sonumio's existing channel-first AudioBuffer contract."""
+    from .contracts import make_buffer, validate_allocation
+    if renderer.position or not renderer.frames:
+        raise SynthesisError('buffer export requires a fresh nonempty renderer')
+    validate_allocation(renderer.settings.channels,renderer.frames,itemsize=4)
+    pcm = np.empty((renderer.settings.channels,renderer.frames),dtype=np.float32)
+    for block in renderer.blocks(block_frames):
+        pcm[:,renderer.position-len(block):renderer.position] = block.T
+    return make_buffer(pcm,renderer.settings.sample_rate,source_note='original procedural polyphonic synthesis')
+
+
+def _run(args):
+    # Use existing source snapshot, destination and atomic publication policies.
+    from .sample_sequence import SequenceError
+    from .sample_sequence_bundle import _atomic_publish, _read_local_bytes
+    from .sample_project_cli import _different_destination
+    try:
+        _different_destination(args.output,[args.plan])
+        raw = _read_local_bytes(args.plan,MAX_PLAN_BYTES)
+        data,report = render_wav(parse_plan(raw),args.block_frames)
+        if args.expected_output_sha256 is not None and args.expected_output_sha256 != report['sha256']:
+            raise SynthesisError('expected output SHA-256 mismatch')
+        _atomic_publish(args.output,data,suffix='.wav',overwrite=args.overwrite)
+        return {**report,'score_sha256':sha256(raw).hexdigest(),'output':str(args.output)}
+    except SynthesisError as exc:
+        raise SequenceError(str(exc)) from exc
+
+
+def register_polyphonic_command(commands, output_options):
+    command = commands.add_parser('synthesize',help='render original polyphonic DSP score (not neural inference)')
+    command.add_argument('plan',type=Path)
+    command.add_argument('--block-frames',type=int,default=4096)
+    output_options(command)
+    command.set_defaults(handler=_run)
+    midi = commands.add_parser('synthesize-midi', help='render note-only PPQ MIDI with one procedural timbre')
+    midi.add_argument('midi', type=Path)
+    midi.add_argument('--instrument', choices=('keys', 'pluck', 'pad', 'sine'), required=True)
+    midi.add_argument('--sample-rate', type=int, choices=(24000, 44100, 48000, 96000), default=48000)
+    midi.add_argument('--channels', type=int, choices=(1, 2), default=2)
+    midi.add_argument('--polyphony', type=int, default=16)
+    midi.add_argument('--block-frames', type=int, default=4096)
+    output_options(midi)
+    midi.set_defaults(handler=_run_midi)
+
+
+def _run_midi(args):
+    from ..midi_wire import MAX_MIDI_BYTES
+    from .polyphonic_midi import renderable_midi
+    from .sample_sequence import SequenceError
+    from .sample_archive_transport import _atomic_publish, _read_local_bytes
+    from .sample_project_cli import _different_destination
+    try:
+        _different_destination(args.output, [args.midi])
+        renderer, provenance = renderable_midi(
+            _read_local_bytes(args.midi, MAX_MIDI_BYTES),
+            Settings(sample_rate=args.sample_rate, channels=args.channels, polyphony=args.polyphony),
+            args.instrument,
+        )
+        data, report = render_wav(renderer, args.block_frames)
+        if args.expected_output_sha256 is not None and args.expected_output_sha256 != report['sha256']:
+            raise SynthesisError('expected output SHA-256 mismatch')
+        _atomic_publish(args.output, data, suffix='.wav', overwrite=args.overwrite)
+        return {**report, **provenance, 'output': str(args.output)}
+    except SynthesisError as exc:
+        raise SequenceError(str(exc)) from exc

@@ -335,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
     midi_import.add_argument("--expected-midi-sha256"); midi_import.set_defaults(handler=_midi_import)
     from .sample_instrument_workflow_cli import register_workflow_commands
     register_workflow_commands(commands, _input, _output, _quantization)
+    from .polyphonic_synthesis_io import register_polyphonic_command
+    register_polyphonic_command(commands, _output)
     args = parser.parse_args(argv)
     try:
         result = args.handler(args)
