@@ -1,0 +1,15 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {
+    "sample_rate": 24000,
+    "gain_mode": "score",
+    "seed": 723,
+    "polyphony": 4
+  },
+  "notes": [
+    {"identity": "bass", "start": 0, "stop": 8500, "key": 48, "velocity": 105, "instrument": "string", "pan": -0.35},
+    {"identity": "third", "start": 2100, "stop": 9800, "key": 55, "velocity": 88, "instrument": "string", "pan": 0.18},
+    {"identity": "ninth", "start": 4750, "stop": 11700, "key": 62, "velocity": 99, "instrument": "string", "pan": 0.35},
+    {"identity": "bell-accent", "start": 9400, "stop": 13600, "key": 74, "velocity": 68, "instrument": "bell", "pan": -0.25}
+  ]
+}

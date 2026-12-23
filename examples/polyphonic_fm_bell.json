@@ -1,0 +1,23 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {
+    "sample_rate": 48000,
+    "channels": 2,
+    "polyphony": 8,
+    "gain_mode": "score",
+    "bandlimit_mode": "adaptive",
+    "seed": 289
+  },
+  "notes": [
+    {"identity":"key-1","start":0,"stop":16000,"key":57,"velocity":88,"instrument":"fm_keys","pan":-0.24},
+    {"identity":"key-2","start":4200,"stop":19000,"key":64,"velocity":108,"instrument":"fm_keys","pan":-0.14},
+    {"identity":"key-3","start":8100,"stop":21500,"key":69,"velocity":126,"instrument":"fm_keys","pan":-0.30},
+    {"identity":"bell-1","start":10200,"stop":17700,"key":81,"velocity":74,"instrument":"bell","pan":0.46},
+    {"identity":"key-4","start":18400,"stop":38000,"key":60,"velocity":110,"instrument":"fm_keys","pan":-0.34},
+    {"identity":"key-5","start":20200,"stop":41000,"key":67,"velocity":93,"instrument":"fm_keys","pan":-0.16},
+    {"identity":"bell-2","start":24000,"stop":32400,"key":84,"velocity":126,"instrument":"bell","pan":0.38},
+    {"identity":"key-6","start":35600,"stop":55100,"key":57,"velocity":104,"instrument":"fm_keys","pan":-0.30},
+    {"identity":"key-7","start":38000,"stop":57900,"key":64,"velocity":90,"instrument":"fm_keys","pan":-0.10},
+    {"identity":"bell-3","start":40700,"stop":49700,"key":81,"velocity":101,"instrument":"bell","pan":0.42}
+  ]
+}

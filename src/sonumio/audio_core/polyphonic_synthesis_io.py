@@ -11,8 +11,8 @@ import wave
 import numpy as np
 
 from .polyphonic_synthesis import (
-    MAX_BLOCK, MAX_NOTES, Envelope, Note, PolyphonicRenderer, Settings,
-    SynthesisError, Timbre, integer,
+    MAX_BLOCK, MAX_NOTES, PRESETS, DelayBus, Envelope, FMTimbre, Note, PolyphonicRenderer,
+    PluckedStringTimbre, Settings, SpectralPartial, SpectrumTimbre, SubtractiveTimbre, SynthesisError, Timbre, integer,
 )
 
 from .polyphonic_pitch import PitchPoint, MAX_PITCH_POINTS
@@ -47,6 +47,50 @@ def _names(cls):
     return {f.name for f in fields(cls)}
 
 
+def _parse_timbre(row):
+    if type(row) is not dict:
+        raise SynthesisError('timbre must be an object')
+    fields = row.copy()
+    model = fields.pop('model', 'additive')
+    if model == 'additive':
+        _object(fields, 'additive timbre', _names(Timbre), _names(Timbre))
+        if type(fields['amplitudes']) is not list or not 1 <= len(fields['amplitudes']) <= 32:
+            raise SynthesisError('amplitudes must be an array of 1..32 harmonics')
+        fields['amplitudes'] = tuple(fields['amplitudes'])
+        factory = Timbre
+    elif model == 'spectrum':
+        _object(fields, 'spectral timbre', _names(SpectrumTimbre), _names(SpectrumTimbre))
+        partials = fields['partials']
+        if type(partials) is not list or not 1 <= len(partials) <= 48:
+            raise SynthesisError('partials must be an array of 1..48 modes')
+        fields['partials'] = tuple(
+            SpectralPartial(**_object(partial, 'partial', _names(SpectralPartial), ('ratio', 'amplitude')))
+            for partial in partials
+        )
+        factory = SpectrumTimbre
+    elif model == 'plucked_string':
+        _object(fields, 'plucked string timbre', _names(PluckedStringTimbre), ('envelope',))
+        factory = PluckedStringTimbre
+    elif model == 'fm':
+        _object(fields, 'FM timbre', _names(FMTimbre), (
+            'carrier_ratio', 'modulator_ratio', 'index', 'envelope',
+        ))
+        factory = FMTimbre
+    elif model == 'subtractive':
+        _object(fields, 'subtractive timbre', _names(SubtractiveTimbre), (
+            'waveform', 'cutoff_hz', 'envelope',
+        ))
+        if 'filter_envelope' in fields:
+            fields['filter_envelope'] = Envelope(**_object(
+                fields['filter_envelope'], 'filter envelope', _names(Envelope),
+            ))
+        factory = SubtractiveTimbre
+    else:
+        raise SynthesisError('unsupported timbre model')
+    fields['envelope'] = Envelope(**_object(fields['envelope'], 'envelope', _names(Envelope)))
+    return factory(**fields)
+
+
 def parse_plan(data):
     if type(data) is not bytes or not 1 <= len(data) <= MAX_PLAN_BYTES:
         raise SynthesisError('score JSON exceeds byte budget or is empty')
@@ -54,7 +98,7 @@ def parse_plan(data):
         obj = json.loads(data.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_constant)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise SynthesisError(f'invalid score JSON: {exc}') from exc
-    _object(obj,'score',('format','settings','notes','duration_frames','timbres'),('format','notes'))
+    _object(obj,'score',('format','settings','notes','duration_frames','timbres','delay_bus'),('format','notes'))
     if obj['format'] != FORMAT:
         raise SynthesisError('unsupported score format')
     settings = Settings(**_object(obj.get('settings',{}),'settings',_names(Settings)))
@@ -76,16 +120,16 @@ def parse_plan(data):
             row['expression_curve'] = tuple(ExpressionPoint(**_object(point,'expression point',
                 _names(ExpressionPoint),_names(ExpressionPoint))) for point in points)
         notes.append(Note(**row))
-    timbres = {}
-    for name, row in _object(obj.get('timbres',{}),'timbres',('keys','pluck','pad','sine')).items():
-        row = _object(row,'timbre',_names(Timbre),_names(Timbre))
-        if type(row['amplitudes']) is not list:
-            raise SynthesisError('amplitudes must be an array')
-        env = Envelope(**_object(row['envelope'],'envelope',_names(Envelope)))
-        timbres[name] = Timbre(tuple(row['amplitudes']),row['damping'],row['damping_power'],row['brightness'],env)
+    timbres = {
+        name: _parse_timbre(row)
+        for name, row in _object(obj.get('timbres', {}), 'timbres', PRESETS).items()
+    }
     if 'duration_frames' in obj and type(obj['duration_frames']) is not int:
         raise SynthesisError('duration_frames must be an integer')
-    return PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),timbres=timbres)
+    delay = (DelayBus(**_object(obj['delay_bus'], 'delay_bus', _names(DelayBus), ('frames',)))
+             if 'delay_bus' in obj else None)
+    return PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
+                             timbres=timbres,delay_bus=delay)
 
 
 def _pcm24(block):
@@ -172,9 +216,11 @@ def register_polyphonic_command(commands, output_options):
     command.add_argument('--block-frames',type=int,default=4096)
     output_options(command)
     command.set_defaults(handler=_run)
-    midi = commands.add_parser('synthesize-midi', help='render note-only PPQ MIDI with one procedural timbre')
+    midi = commands.add_parser('synthesize-midi', help='render PPQ MIDI notes and CC64 with one procedural timbre')
     midi.add_argument('midi', type=Path)
-    midi.add_argument('--instrument', choices=('keys', 'pluck', 'pad', 'sine'), required=True)
+    midi.add_argument('--instrument', required=True,
+                      choices=('keys', 'pluck', 'pad', 'sine', 'fm_keys', 'bell', 'sub_bass', 'string'),
+                      help='one explicit procedural preset for every MIDI note')
     midi.add_argument('--sample-rate', type=int, choices=(24000, 44100, 48000, 96000), default=48000)
     midi.add_argument('--channels', type=int, choices=(1, 2), default=2)
     midi.add_argument('--polyphony', type=int, default=16)

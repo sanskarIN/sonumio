@@ -25,7 +25,7 @@ def test_source_only_release_candidate_versions_match():
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     web = json.loads((ROOT / "web" / "package.json").read_text(encoding="utf-8"))
-    assert project["version"] == __version__ == web["version"] == "0.0.4"
+    assert project["version"] == __version__ == web["version"] == "0.0.5"
     assert web["private"] is True
 
 
