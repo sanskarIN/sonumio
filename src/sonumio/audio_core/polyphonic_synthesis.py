@@ -11,6 +11,9 @@ from .plucked_string import MAX_STRING_DELAY, MIN_STRING_DELAY, StringVoice, _St
 from .polyphonic_pitch import PitchPoint, PitchTrajectory, MAX_PITCH_POINTS
 from .polyphonic_expression import ExpressionPoint, ExpressionTrajectory, MAX_EXPRESSION_POINTS
 from .polyphonic_spectra import MAX_INDEX, phase_sidebands
+from .polyphonic_fm_envelope import FMEnvelope, dynamic_bands, weight_columns
+from .polyphonic_modulation import VoiceLFO, VoiceModulation, check_lfos
+from .polyphonic_stage_envelope import EnvelopeSpec, SampleEnvelope, ScheduledEnvelope
 from .polyphonic_subtractive import (
     MAX_BATCH_FRAMES, MIN_BATCH_FRAMES, MIN_BATCH_STAGES, SubtractiveFilter,
     process_filter_batch,
@@ -136,6 +139,7 @@ class FMTimbre:
     carrier_phase: float = 0.
     modulator_phase: float = 0.
     velocity_index: float = 1.
+    operator_envelope: FMEnvelope | None = None
 
     def __post_init__(self):
         number(self.carrier_ratio, 'carrier ratio', .125, 16.)
@@ -144,6 +148,8 @@ class FMTimbre:
         number(self.carrier_phase, 'carrier phase', -1., 1.)
         number(self.modulator_phase, 'modulator phase', -1., 1.)
         number(self.velocity_index, 'velocity index sensitivity', 0., 1.)
+        if self.operator_envelope is not None and type(self.operator_envelope) is not FMEnvelope:
+            raise SynthesisError('expected FMEnvelope operator envelope')
         if type(self.envelope) is not Envelope:
             raise SynthesisError('expected Envelope')
 
@@ -241,6 +247,7 @@ class Note:
     vibrato_hz: float = 5.
     pitch_curve: tuple[PitchPoint, ...] = ()
     expression_curve: tuple[ExpressionPoint, ...] = ()
+    modulation: tuple[VoiceLFO, ...] = ()
 
     def __post_init__(self):
         if type(self.identity) is not str or not 1 <= len(self.identity) <= 80:
@@ -263,6 +270,10 @@ class Note:
             raise SynthesisError('expression_curve must be a bounded tuple')
         if any(type(point) is not ExpressionPoint for point in self.expression_curve):
             raise SynthesisError('invalid expression curve entry')
+        if type(self.modulation) is not tuple:
+            raise SynthesisError('modulation must be a tuple')
+        if self.modulation:
+            check_lfos(self.modulation, self.vibrato_depth)
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,6 +412,13 @@ class _Voice:
     string_delay: int = 0
     string_seed: int = 0
     string_state: _StringFeedback | None = None
+    modulation: VoiceModulation | None = None
+    staged_shape: SampleEnvelope | None = None
+    staged_state: ScheduledEnvelope | None = None
+    fm_shape: SampleEnvelope | None = None
+    fm_state: ScheduledEnvelope | None = None
+    fm_index_range: tuple[float, float] = (0., 0.)
+    fm_bands: tuple[tuple[int, float, float, float], ...] = ()
 
     @property
     def finish(self):
@@ -414,6 +432,8 @@ class _Voice:
     def amplitude_bound(self):
         if self.string_controls is not None:
             return (self.note.velocity/127.)**1.25
+        if self.fm_shape is not None:
+            return (self.note.velocity/127.)**1.25 if self.fm_bands else 0.
         if self.spectrum is None:
             return math.fsum(abs(a) for _, a, _ in self.partials)
         return math.fsum(abs(a) for _, a, _, _ in self.spectrum)
@@ -428,9 +448,14 @@ class _Voice:
     def work_per_frame(self):
         # Account for oscillator recurrence, amplitude/damping operations and
         # bounded automation lookup. Conservative units, not measured CPU cycles.
+        modulation_cost = 0 if self.modulation is None else self.modulation.work_per_frame
+        staged_cost = 12 if self.staged_shape is not None else 0
         if self.string_controls is not None:
-            return 16 + (7 if self.expression is not None else 0)
-        if self.spectrum is not None:
+            return 16 + (7 if self.expression is not None else 0) + modulation_cost
+        if self.fm_shape is not None:
+            count = len(self.fm_bands)
+            oscillator = 16*count + 32 if count else 1
+        elif self.spectrum is not None:
             count = len(self.spectrum)
             if not count:
                 return 1
@@ -439,13 +464,14 @@ class _Voice:
         else:
             count = len(self.partials)
             if not count:
-                return 1
+                return 1 + staged_cost + modulation_cost
             oscillator = count*4 if self.direct_partials else self.partials[-1][0]
         return (max(oscillator, count) +
                 (8 if self.trajectory is not None else 0) +
                 (7 if self.expression is not None else 0) +
                 (4 * count if self.adaptive else 0) +
-                (self.filtering.work_per_frame if self.filtering is not None else 0))
+                (self.filtering.work_per_frame if self.filtering is not None else 0) +
+                modulation_cost + staged_cost)
 
     def values(self, clock, *, prepare_filter=False):
         if self.string_controls is not None:
@@ -460,7 +486,7 @@ class _Voice:
                 self.string_state = None
             y *= self.amplitude_bound
             return self._shape(y, clock-self.note.start, self.note.stop-self.note.start, clock)
-        if self.spectrum == () or (self.filtering is not None and not self.partials):
+        if (self.fm_shape is not None and not self.fm_bands) or self.spectrum == () or (self.filtering is not None and not self.partials):
             return np.zeros_like(clock)
         n = clock - self.note.start
         t = n / self.rate
@@ -478,17 +504,22 @@ class _Voice:
             w = TAU*self.note.vibrato_hz
             cycles = cycles + self.frequency*self.note.vibrato_depth/w * (
                 math.cos(self.phase)-np.cos(w*t+self.phase))
-        phase = TAU*np.remainder(cycles, 1.) if self.spectrum is None else None
+        pitch_lfo = self.modulation if self.modulation is not None and self.modulation.pitch else None
+        if pitch_lfo is not None:
+            cycles = cycles + self.frequency*pitch_lfo.pitch_integral(t)
+        phase = TAU*np.remainder(cycles, 1.) if self.spectrum is None and self.fm_shape is None else None
         y = np.zeros_like(t)
         # When adaptive, fade harmonic gain continuously against the *actual*
         # instantaneous frequency. No phase reset or discontinuous harmonic
         # insertion. A 7%-of-sample-rate transition is deliberately wider
         # than the pitch trajectory's 5-ms minimum segment.
         current_hz = None
-        if self.adaptive and (self.partials or self.spectrum):
+        if self.adaptive and (self.partials or self.spectrum or self.fm_bands):
             ratio = instantaneous_ratio if instantaneous_ratio is not None else 1.0
             modulation = (self.note.vibrato_depth*np.sin(TAU*self.note.vibrato_hz*t+self.phase)
                           if self.note.vibrato_depth else 0.0)
+            if pitch_lfo is not None:
+                modulation = modulation + pitch_lfo.pitch_offset(t)
             current_hz = self.frequency*(ratio + modulation)
         # Most partials are below the taper band for the *entire* block.
         # Use a single min/max reduction per voice rather than running NumPy
@@ -508,7 +539,24 @@ class _Voice:
             normalized = (order*current_hz + self.vibrato_margin)/self.rate
             a = np.clip((normalized-.38)/.07,0.,1.)
             return 1. - a*a*(3.-2.*a)
-        if self.spectrum is not None:
+        if self.fm_shape is not None:
+            if self.fm_state is None:
+                self.fm_state = ScheduledEnvelope(self.fm_shape, self.note.stop-self.note.start)
+            levels = np.array(self.fm_state.render(int(n[0]), n.size), dtype=np.float64)
+            if clock[-1] + 1 == self.finish:
+                self.fm_state = None
+            base, span = self.fm_index_range
+            interpolate = weight_columns(base + span*levels)
+            for order, ratio, coefficient, offset in self.fm_bands:
+                scale = partial_scale(ratio)
+                if isinstance(scale, float) and scale == 0.:
+                    continue
+                term = (coefficient * interpolate(order)
+                        * np.sin(TAU*np.remainder(ratio*cycles + offset, 1.)))
+                if not (isinstance(scale, float) and scale == 1.):
+                    term *= scale
+                y += term
+        elif self.spectrum is not None:
             for ratio, coefficient, offset, damping in self.spectrum:
                 scale = partial_scale(ratio)
                 if isinstance(scale, float) and scale == 0.:
@@ -564,9 +612,20 @@ class _Voice:
         return self._shape(y, n, gate, clock)
 
     def _shape(self, y, n, gate, clock):
-        y *= envelope_values(n, gate, self.attack, self.decay, self.sustain, self.release)
+        if self.staged_shape is None:
+            y *= envelope_values(n, gate, self.attack, self.decay, self.sustain, self.release)
+        else:
+            if self.staged_state is None:
+                # Only an admitted voice allocates mutable state; each
+                # repeated pitch keeps its own note lifetime and gate.
+                self.staged_state = ScheduledEnvelope(self.staged_shape, gate)
+            y *= self.staged_state.render(int(n[0]), n.size)
+            if clock[-1] + 1 == self.finish:
+                self.staged_state = None
         if self.expression is not None:
             y *= self.expression.evaluate(n)
+        if self.modulation is not None and self.modulation.gain:
+            y *= self.modulation.gain_at(n/self.rate)
         if self.stolen_at is not None:
             y *= 1.-_smooth((clock-self.stolen_at)/(self.stolen_end-self.stolen_at))
         return y
@@ -599,17 +658,25 @@ def _compile_spectrum(timbre, velocity, cut):
     return tuple(result)
 
 
-def _compile(note, index, settings, timbre):
+def _compile(note, index, settings, timbre, envelope=None):
+    if envelope is not None and type(timbre) is not Timbre:
+        raise SynthesisError(f'note {note.identity}: staged envelope supports additive voices only')
+    staged_shape = envelope.compile(settings.sample_rate) if envelope is not None else None
     f = note_frequency(note.key, note.bend_cents, settings.concert_a)
-    if type(timbre) is PluckedStringTimbre and (note.pitch_curve or note.vibrato_depth):
+    modulation = VoiceModulation.compile(note.modulation, settings.sample_rate) if note.modulation else None
+    if type(timbre) is PluckedStringTimbre and (
+            note.pitch_curve or note.vibrato_depth or (modulation is not None and modulation.pitch)):
         raise SynthesisError(f'note {note.identity}: fixed-delay string does not support dynamic pitch')
     # Conservative static cutoff for the entire vibrato trajectory, with a
     # smooth transition from 0.38 Fs to 0.45 Fs and extra FM sideband margin.
     trajectory = PitchTrajectory.compile(note.pitch_curve, settings.sample_rate, note.stop-note.start) if note.pitch_curve else None
+    depth = note.vibrato_depth
+    if modulation is not None:
+        depth += modulation.pitch_depth
     if trajectory is None:
-        highest = f*(1.+note.vibrato_depth)
+        highest = f*(1.+depth)
     else:
-        highest = f*(trajectory.maximum+note.vibrato_depth)
+        highest = f*(trajectory.maximum+depth)
     if highest >= .45*settings.sample_rate:
         raise SynthesisError(f'note {note.identity}: fundamental exceeds supported band')
     expression = (ExpressionTrajectory.compile(note.expression_curve,settings.sample_rate,note.stop-note.start)
@@ -619,8 +686,10 @@ def _compile(note, index, settings, timbre):
     # Conservative mode uses a fixed high-water cutoff. Adaptive mode uses
     # the minimum pitch to decide whether a partial can *ever* be audible,
     # then applies a continuously varying taper at render time.
-    lowest = f*((trajectory.minimum if trajectory is not None else 1.) - note.vibrato_depth)
+    lowest = f*((trajectory.minimum if trajectory is not None else 1.) - depth)
     margin = 8*note.vibrato_hz if note.vibrato_depth else 0.
+    if modulation is not None:
+        margin += modulation.pitch_margin_hz
     def cutoff(ratio):
         worst = ratio*(lowest if settings.bandlimit_mode == 'adaptive' else highest) + margin
         u = max(0., min(1., (worst/settings.sample_rate-.38)/.07))
@@ -631,6 +700,18 @@ def _compile(note, index, settings, timbre):
     filtering = None
     filter_envelope = None
     string = {}
+    dynamic_fm = {}
+    if type(timbre) is FMTimbre and timbre.operator_envelope is not None and timbre.index:
+        operator = timbre.operator_envelope
+        if operator.floor != 1.:
+            shape = operator.shape.compile(settings.sample_rate)
+            if note.stop-note.start + shape.release > MAX_SECONDS*settings.sample_rate:
+                raise SynthesisError(f'note {note.identity}: FM operator envelope exceeds the sample clock')
+            depth = timbre.index * (1. - timbre.velocity_index*(1. - velocity))
+            margin += operator.taper_margin_hz
+            bands = dynamic_bands(timbre, cutoff, velocity**1.25)
+            dynamic_fm = dict(fm_shape=shape, fm_bands=bands,
+                              fm_index_range=(operator.floor*depth, (1.-operator.floor)*depth))
     if type(timbre) is PluckedStringTimbre:
         controls = timbre._feedback_controls()
         delay = round(settings.sample_rate/f - (1. - controls.brightness)/2.)
@@ -664,15 +745,20 @@ def _compile(note, index, settings, timbre):
         if filtering.bright is not None:
             attack, decay, release = timbre.filter_envelope.frames(settings.sample_rate)
             filter_envelope = (attack, decay, timbre.filter_envelope.sustain, release)
+    elif dynamic_fm:
+        spectrum = None
     else:
         spectrum = _compile_spectrum(timbre, velocity, cutoff)
     a, d, r = timbre.envelope.frames(settings.sample_rate)
+    if staged_shape is not None:
+        r = staged_shape.release
     theta = (note.pan+1)*math.pi/4
     return _Voice(note, index, settings.sample_rate, f, _seed_phase(settings.seed,index),
                   tuple(partials), a, d, r, timbre.envelope.sustain,
                   math.cos(theta), math.sin(theta), note.stop+r, trajectory, expression,
                   settings.bandlimit_mode == 'adaptive', margin, spectrum=spectrum,
-                  filtering=filtering, filter_envelope=filter_envelope, **string)
+                  filtering=filtering, filter_envelope=filter_envelope,
+                  modulation=modulation, staged_shape=staged_shape, **string, **dynamic_fm)
 
 
 @dataclass(slots=True)
@@ -728,15 +814,22 @@ class PolyphonicRenderer:
     At most P active and P fading voices; if the latter pool is full, new
     notes are rejected (counted), never silently truncate an existing fade.
     """
-    def __init__(self, notes, settings=Settings(), *, duration_frames=None, timbres=None, delay_bus=None):
+    def __init__(self, notes, settings=Settings(), *, duration_frames=None, timbres=None,
+                 delay_bus=None, voice_envelopes=None):
         if type(settings) is not Settings:
             raise SynthesisError('expected Settings')
         if not isinstance(notes, (tuple,list)) or len(notes)>MAX_NOTES:
             raise SynthesisError('notes must be a bounded list or tuple')
         if any(type(n) is not Note for n in notes):
             raise SynthesisError('expected Note entries')
-        if len({n.identity for n in notes}) != len(notes):
+        identities = {n.identity for n in notes}
+        if len(identities) != len(notes):
             raise SynthesisError('duplicate note identity')
+        if voice_envelopes is not None and (type(voice_envelopes) is not dict or any(
+                type(key) is not str or key not in identities or type(shape) is not EnvelopeSpec
+                for key, shape in voice_envelopes.items())):
+            raise SynthesisError('voice_envelopes must map existing note identities to EnvelopeSpec')
+        envelope_bank = {} if voice_envelopes is None else voice_envelopes
         bank = dict(PRESETS)
         if timbres is not None:
             if type(timbres) is not dict or any(
@@ -746,8 +839,8 @@ class PolyphonicRenderer:
                 raise SynthesisError('custom timbres must replace known presets')
             bank.update(timbres)
         self.settings = settings
-        self._pending = sorted((_compile(n,i,settings,bank[n.instrument]) for i,n in enumerate(notes)),
-                               key=lambda v:(v.note.start,v.index))
+        self._pending = sorted((_compile(n,i,settings,bank[n.instrument],envelope_bank.get(n.identity))
+                                for i,n in enumerate(notes)), key=lambda v:(v.note.start,v.index))
         required = max((v.end for v in self._pending), default=0)
         self.frames = required if duration_frames is None else integer(duration_frames,'duration_frames',0,MAX_SECONDS*settings.sample_rate)
         if not required <= self.frames <= MAX_SECONDS*settings.sample_rate:

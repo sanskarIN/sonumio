@@ -12,6 +12,7 @@ import numpy as np
 
 from .contracts import AudioBuffer, finite_float, as_channel_first
 from .errors import AudioContractError
+from .linked_rms_compressor import _SoftKneeLaw
 from .numerics import db_to_gain, stable_peak, stable_rms
 
 
@@ -78,16 +79,15 @@ def envelope_follower(samples: np.ndarray, sample_rate: int, *,
 
 
 def _compression_db(level_db: np.ndarray, config: CompressorConfig) -> np.ndarray:
-    threshold, ratio, knee = (
-        config.threshold_dbfs, config.ratio, config.knee_db
-    )
-    above = level_db - threshold
+    law = _SoftKneeLaw(config.threshold_dbfs, config.ratio, config.knee_db)
+    knee = law.knee_db
+    above = level_db - law.threshold_dbfs
     if knee == 0:
-        return np.maximum(above, 0) * (1 / ratio - 1)
+        return np.maximum(above, 0) * law.slope
     lower = above <= -knee / 2
     upper = above >= knee / 2
-    soft = (1 / ratio - 1) * ((above + knee / 2) ** 2) / (2 * knee)
-    hard = (1 / ratio - 1) * above
+    soft = law.knee_reduction_db(above)
+    hard = law.hard_db(above)
     return np.where(lower, 0, np.where(upper, hard, soft))
 
 

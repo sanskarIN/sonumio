@@ -1,0 +1,29 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {
+    "sample_rate": 24000,
+    "channels": 2,
+    "polyphony": 6,
+    "master_gain": 0.85,
+    "gain_mode": "score",
+    "seed": 871
+  },
+  "reverb_bus": {
+    "wet": 0.44,
+    "rt60_seconds": 0.30,
+    "damping": 0.38,
+    "diffusion": 0.55,
+    "stereo_spread_seconds": 0.0015,
+    "comb_delays_seconds": [0.0197, 0.0263, 0.0329, 0.0403],
+    "diffuser_delays_seconds": [0.0041, 0.0023],
+    "tail_frames": 24000
+  },
+  "notes": [
+    {"identity": "entry", "key": 55, "start": 0, "stop": 2550, "velocity": 92, "pan": -0.53, "instrument": "pluck"},
+    {"identity": "reply", "key": 62, "start": 2300, "stop": 4650, "velocity": 88, "pan": 0.61, "instrument": "pluck"},
+    {"identity": "under", "key": 48, "start": 3100, "stop": 7050, "velocity": 71, "pan": -0.27, "instrument": "keys"},
+    {"identity": "lift", "key": 67, "start": 5100, "stop": 7350, "velocity": 94, "pan": 0.38, "instrument": "pluck"},
+    {"identity": "landing", "key": 59, "start": 7900, "stop": 11300, "velocity": 76, "pan": -0.36, "instrument": "pad"},
+    {"identity": "afterglow", "key": 64, "start": 8350, "stop": 11900, "velocity": 79, "pan": 0.43, "instrument": "keys"}
+  ]
+}
