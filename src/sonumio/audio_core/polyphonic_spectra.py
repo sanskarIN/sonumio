@@ -18,6 +18,10 @@ def modulation_weights(index: float) -> tuple[float, ...]:
     Index is validated before use; 40 terms are sufficient for the supported
     index range, including the cancellation around roots of J_n.
     """
+    return _raw_weights(index)
+
+
+def _raw_weights(index):
     x = index / 2
     square = x*x
     first = 1.
