@@ -18,9 +18,20 @@ from .polyphonic_synthesis import (
 from .polyphonic_pitch import PitchPoint, MAX_PITCH_POINTS
 from .polyphonic_modulation import MAX_VOICE_LFOS, VoiceLFO
 from .polyphonic_expression import ExpressionPoint, MAX_EXPRESSION_POINTS
+from .polyphonic_fm_envelope import FMEnvelope
+from .polyphonic_stage_envelope import EnvelopeError, EnvelopeSpec
 
 FORMAT = 'sonumio-polyphonic-score-v1'
 MAX_PLAN_BYTES = 1024*1024
+_STAGE_SECONDS = {
+    'attack_seconds': 'attack',
+    'hold_seconds': 'hold',
+    'decay_seconds': 'decay',
+    'release_seconds': 'release',
+}
+_STAGE_CURVES = ('attack_curve', 'decay_curve', 'release_curve')
+_STAGE_LEVEL = 'sustain_level'
+_REQUIRED_STAGE_FIELDS = (*_STAGE_SECONDS, _STAGE_LEVEL)
 
 
 def _pairs(pairs):
@@ -46,6 +57,28 @@ def _object(value, name, allowed, required=()):
 
 def _names(cls):
     return {f.name for f in fields(cls)}
+
+
+def _parse_staged_envelope(obj, name, *, curves):
+    """Translate the score's unit-qualified names to the typed DSP controls."""
+    row = _object(obj, name, (*_REQUIRED_STAGE_FIELDS, *_STAGE_CURVES), _REQUIRED_STAGE_FIELDS)
+    args = {arg: row[key] for key, arg in _STAGE_SECONDS.items()}
+    args['sustain'] = row[_STAGE_LEVEL]
+    args.update({key: row.get(key, default) for key, default in zip(_STAGE_CURVES, curves)})
+    try:
+        return EnvelopeSpec(**args)
+    except EnvelopeError as exc:
+        raise SynthesisError(f'{name}: {exc}') from exc
+
+
+def _parse_fm_operator_envelope(obj):
+    name = 'FM timbre operator_envelope'
+    row = _object(obj, name, ('shape', 'index_floor_ratio'), ('shape',))
+    shape = _parse_staged_envelope(row['shape'], f'{name}.shape', curves=('smooth',)*3)
+    try:
+        return FMEnvelope(shape, row.get('index_floor_ratio', 0.))
+    except ValueError as exc:
+        raise SynthesisError(f'{name}: {exc}') from exc
 
 
 def _parse_timbre(row):
@@ -76,6 +109,8 @@ def _parse_timbre(row):
         _object(fields, 'FM timbre', _names(FMTimbre), (
             'carrier_ratio', 'modulator_ratio', 'index', 'envelope',
         ))
+        if 'operator_envelope' in fields:
+            fields['operator_envelope'] = _parse_fm_operator_envelope(fields['operator_envelope'])
         factory = FMTimbre
     elif model == 'subtractive':
         _object(fields, 'subtractive timbre', _names(SubtractiveTimbre), (
@@ -107,8 +142,14 @@ def parse_plan(data):
     if type(rows) is not list or len(rows)>MAX_NOTES:
         raise SynthesisError('notes must be a bounded array')
     notes = []
+    voice_envelopes = {}
     for row in rows:
-        row = _object(row,'note',_names(Note),('identity','start','stop','key')).copy()
+        row = _object(row,'note',(*_names(Note), 'amplitude_envelope'),
+                      ('identity','start','stop','key')).copy()
+        has_staged = 'amplitude_envelope' in row
+        staged = (_parse_staged_envelope(row.pop('amplitude_envelope'), 'note amplitude_envelope',
+                                         curves=('linear', 'exponential', 'exponential'))
+                  if has_staged else None)
         if 'pitch_curve' in row:
             points = row['pitch_curve']
             if type(points) is not list or len(points)>MAX_PITCH_POINTS:
@@ -127,7 +168,10 @@ def parse_plan(data):
             row['modulation'] = tuple(VoiceLFO(**_object(
                 route, 'LFO route', _names(VoiceLFO), ('target', 'frequency_hz', 'depth'),
             )) for route in routes)
-        notes.append(Note(**row))
+        note = Note(**row)
+        notes.append(note)
+        if staged is not None:
+            voice_envelopes[note.identity] = staged
     timbres = {
         name: _parse_timbre(row)
         for name, row in _object(obj.get('timbres', {}), 'timbres', PRESETS).items()
@@ -150,7 +194,7 @@ def parse_plan(data):
             if settings.channels != 2 or not notes:
                 raise SynthesisError('active reverb_bus requires a stereo score with notes')
     dry = PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
-                             timbres=timbres,delay_bus=delay)
+                             timbres=timbres,delay_bus=delay,voice_envelopes=voice_envelopes or None)
     output = dry if reverb is None else ReverbScoreRenderer(dry, reverb)
     return output if compressor is None else CompressorScoreRenderer(output, compressor)
 

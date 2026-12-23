@@ -1,0 +1,78 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {
+    "sample_rate": 24000,
+    "channels": 2,
+    "polyphony": 4,
+    "master_gain": 0.85,
+    "gain_mode": "score",
+    "seed": 41
+  },
+  "duration_frames": 14400,
+  "timbres": {
+    "fm_keys": {
+      "model": "fm",
+      "carrier_ratio": 2,
+      "modulator_ratio": 0.6875,
+      "index": 6.25,
+      "carrier_phase": 0.07,
+      "modulator_phase": -0.22,
+      "velocity_index": 0.45,
+      "envelope": {
+        "attack": 0.004,
+        "decay": 0.12,
+        "sustain": 0.62,
+        "release": 0.16
+      },
+      "operator_envelope": {
+        "index_floor_ratio": 0.13,
+        "shape": {
+          "attack_seconds": 0.065,
+          "hold_seconds": 0.026,
+          "decay_seconds": 0.1,
+          "sustain_level": 0.36,
+          "release_seconds": 0.14
+        }
+      }
+    }
+  },
+  "notes": [
+    {
+      "identity": "held-additive-left",
+      "instrument": "sine",
+      "start": 0,
+      "stop": 5760,
+      "key": 55,
+      "velocity": 107,
+      "pan": -1,
+      "amplitude_envelope": {
+        "attack_seconds": 0.042,
+        "hold_seconds": 0.053,
+        "decay_seconds": 0.062,
+        "sustain_level": 0.45,
+        "release_seconds": 0.12,
+        "attack_curve": "smooth",
+        "decay_curve": "linear",
+        "release_curve": "exponential"
+      }
+    },
+    {
+      "identity": "operator-right",
+      "instrument": "fm_keys",
+      "start": 730,
+      "stop": 7400,
+      "key": 57,
+      "velocity": 104,
+      "pan": 1
+    },
+    {
+      "identity": "short-retrigger-right",
+      "instrument": "fm_keys",
+      "start": 8650,
+      "stop": 9440,
+      "key": 57,
+      "velocity": 92,
+      "pan": 1
+    }
+  ]
+}

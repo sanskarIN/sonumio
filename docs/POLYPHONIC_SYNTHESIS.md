@@ -15,7 +15,8 @@ frames; stop is exclusive and a release tail follows it. Pitch and expression
 curves are relative to the note attack. Master gain is explicit and fixed by
 default; rendering fails instead of clipping. Verify the exact output using
 the optional `--expected-output-sha256` flag rather than assuming Windows/Linux
-floating-point identity.
+floating-point identity. See [voice envelopes in JSON scores](POLYPHONIC_SCORE_ENVELOPES.md)
+for opt-in additive ADSHR and the independent FM modulation-index envelope.
 
 ## Render Standard MIDI notes and sustain
 
