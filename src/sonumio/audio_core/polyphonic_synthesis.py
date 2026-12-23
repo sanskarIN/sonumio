@@ -11,6 +11,7 @@ from .plucked_string import MAX_STRING_DELAY, MIN_STRING_DELAY, StringVoice, _St
 from .polyphonic_pitch import PitchPoint, PitchTrajectory, MAX_PITCH_POINTS
 from .polyphonic_expression import ExpressionPoint, ExpressionTrajectory, MAX_EXPRESSION_POINTS
 from .polyphonic_spectra import MAX_INDEX, phase_sidebands
+from .polyphonic_fm_envelope import FMEnvelope, dynamic_bands, weight_columns
 from .polyphonic_modulation import VoiceLFO, VoiceModulation, check_lfos
 from .polyphonic_stage_envelope import EnvelopeSpec, SampleEnvelope, ScheduledEnvelope
 from .polyphonic_subtractive import (
@@ -138,6 +139,7 @@ class FMTimbre:
     carrier_phase: float = 0.
     modulator_phase: float = 0.
     velocity_index: float = 1.
+    operator_envelope: FMEnvelope | None = None
 
     def __post_init__(self):
         number(self.carrier_ratio, 'carrier ratio', .125, 16.)
@@ -146,6 +148,8 @@ class FMTimbre:
         number(self.carrier_phase, 'carrier phase', -1., 1.)
         number(self.modulator_phase, 'modulator phase', -1., 1.)
         number(self.velocity_index, 'velocity index sensitivity', 0., 1.)
+        if self.operator_envelope is not None and type(self.operator_envelope) is not FMEnvelope:
+            raise SynthesisError('expected FMEnvelope operator envelope')
         if type(self.envelope) is not Envelope:
             raise SynthesisError('expected Envelope')
 
@@ -411,6 +415,10 @@ class _Voice:
     modulation: VoiceModulation | None = None
     staged_shape: SampleEnvelope | None = None
     staged_state: ScheduledEnvelope | None = None
+    fm_shape: SampleEnvelope | None = None
+    fm_state: ScheduledEnvelope | None = None
+    fm_index_range: tuple[float, float] = (0., 0.)
+    fm_bands: tuple[tuple[int, float, float, float], ...] = ()
 
     @property
     def finish(self):
@@ -424,6 +432,8 @@ class _Voice:
     def amplitude_bound(self):
         if self.string_controls is not None:
             return (self.note.velocity/127.)**1.25
+        if self.fm_shape is not None:
+            return (self.note.velocity/127.)**1.25 if self.fm_bands else 0.
         if self.spectrum is None:
             return math.fsum(abs(a) for _, a, _ in self.partials)
         return math.fsum(abs(a) for _, a, _, _ in self.spectrum)
@@ -442,7 +452,10 @@ class _Voice:
         staged_cost = 12 if self.staged_shape is not None else 0
         if self.string_controls is not None:
             return 16 + (7 if self.expression is not None else 0) + modulation_cost
-        if self.spectrum is not None:
+        if self.fm_shape is not None:
+            count = len(self.fm_bands)
+            oscillator = 16*count + 32 if count else 1
+        elif self.spectrum is not None:
             count = len(self.spectrum)
             if not count:
                 return 1
@@ -473,7 +486,7 @@ class _Voice:
                 self.string_state = None
             y *= self.amplitude_bound
             return self._shape(y, clock-self.note.start, self.note.stop-self.note.start, clock)
-        if self.spectrum == () or (self.filtering is not None and not self.partials):
+        if (self.fm_shape is not None and not self.fm_bands) or self.spectrum == () or (self.filtering is not None and not self.partials):
             return np.zeros_like(clock)
         n = clock - self.note.start
         t = n / self.rate
@@ -494,14 +507,14 @@ class _Voice:
         pitch_lfo = self.modulation if self.modulation is not None and self.modulation.pitch else None
         if pitch_lfo is not None:
             cycles = cycles + self.frequency*pitch_lfo.pitch_integral(t)
-        phase = TAU*np.remainder(cycles, 1.) if self.spectrum is None else None
+        phase = TAU*np.remainder(cycles, 1.) if self.spectrum is None and self.fm_shape is None else None
         y = np.zeros_like(t)
         # When adaptive, fade harmonic gain continuously against the *actual*
         # instantaneous frequency. No phase reset or discontinuous harmonic
         # insertion. A 7%-of-sample-rate transition is deliberately wider
         # than the pitch trajectory's 5-ms minimum segment.
         current_hz = None
-        if self.adaptive and (self.partials or self.spectrum):
+        if self.adaptive and (self.partials or self.spectrum or self.fm_bands):
             ratio = instantaneous_ratio if instantaneous_ratio is not None else 1.0
             modulation = (self.note.vibrato_depth*np.sin(TAU*self.note.vibrato_hz*t+self.phase)
                           if self.note.vibrato_depth else 0.0)
@@ -526,7 +539,24 @@ class _Voice:
             normalized = (order*current_hz + self.vibrato_margin)/self.rate
             a = np.clip((normalized-.38)/.07,0.,1.)
             return 1. - a*a*(3.-2.*a)
-        if self.spectrum is not None:
+        if self.fm_shape is not None:
+            if self.fm_state is None:
+                self.fm_state = ScheduledEnvelope(self.fm_shape, self.note.stop-self.note.start)
+            levels = np.array(self.fm_state.render(int(n[0]), n.size), dtype=np.float64)
+            if clock[-1] + 1 == self.finish:
+                self.fm_state = None
+            base, span = self.fm_index_range
+            interpolate = weight_columns(base + span*levels)
+            for order, ratio, coefficient, offset in self.fm_bands:
+                scale = partial_scale(ratio)
+                if isinstance(scale, float) and scale == 0.:
+                    continue
+                term = (coefficient * interpolate(order)
+                        * np.sin(TAU*np.remainder(ratio*cycles + offset, 1.)))
+                if not (isinstance(scale, float) and scale == 1.):
+                    term *= scale
+                y += term
+        elif self.spectrum is not None:
             for ratio, coefficient, offset, damping in self.spectrum:
                 scale = partial_scale(ratio)
                 if isinstance(scale, float) and scale == 0.:
@@ -670,6 +700,18 @@ def _compile(note, index, settings, timbre, envelope=None):
     filtering = None
     filter_envelope = None
     string = {}
+    dynamic_fm = {}
+    if type(timbre) is FMTimbre and timbre.operator_envelope is not None and timbre.index:
+        operator = timbre.operator_envelope
+        if operator.floor != 1.:
+            shape = operator.shape.compile(settings.sample_rate)
+            if note.stop-note.start + shape.release > MAX_SECONDS*settings.sample_rate:
+                raise SynthesisError(f'note {note.identity}: FM operator envelope exceeds the sample clock')
+            depth = timbre.index * (1. - timbre.velocity_index*(1. - velocity))
+            margin += operator.taper_margin_hz
+            bands = dynamic_bands(timbre, cutoff, velocity**1.25)
+            dynamic_fm = dict(fm_shape=shape, fm_bands=bands,
+                              fm_index_range=(operator.floor*depth, (1.-operator.floor)*depth))
     if type(timbre) is PluckedStringTimbre:
         controls = timbre._feedback_controls()
         delay = round(settings.sample_rate/f - (1. - controls.brightness)/2.)
@@ -703,6 +745,8 @@ def _compile(note, index, settings, timbre, envelope=None):
         if filtering.bright is not None:
             attack, decay, release = timbre.filter_envelope.frames(settings.sample_rate)
             filter_envelope = (attack, decay, timbre.filter_envelope.sustain, release)
+    elif dynamic_fm:
+        spectrum = None
     else:
         spectrum = _compile_spectrum(timbre, velocity, cutoff)
     a, d, r = timbre.envelope.frames(settings.sample_rate)
@@ -714,7 +758,7 @@ def _compile(note, index, settings, timbre, envelope=None):
                   math.cos(theta), math.sin(theta), note.stop+r, trajectory, expression,
                   settings.bandlimit_mode == 'adaptive', margin, spectrum=spectrum,
                   filtering=filtering, filter_envelope=filter_envelope,
-                  modulation=modulation, staged_shape=staged_shape, **string)
+                  modulation=modulation, staged_shape=staged_shape, **string, **dynamic_fm)
 
 
 @dataclass(slots=True)
