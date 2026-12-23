@@ -1,4 +1,4 @@
-"""Bounded offline additive instrument rendering; no samples or learned weights."""
+"""Bounded offline additive, FM and subtractive synthesis; no learned weights."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,8 +7,18 @@ from typing import Iterator
 
 import numpy as np
 
+from .plucked_string import MAX_STRING_DELAY, MIN_STRING_DELAY, StringVoice, _StringFeedback
 from .polyphonic_pitch import PitchPoint, PitchTrajectory, MAX_PITCH_POINTS
 from .polyphonic_expression import ExpressionPoint, ExpressionTrajectory, MAX_EXPRESSION_POINTS
+from .polyphonic_spectra import MAX_INDEX, phase_sidebands
+from .polyphonic_fm_envelope import FMEnvelope, dynamic_bands, weight_columns
+from .polyphonic_modulation import VoiceLFO, VoiceModulation, check_lfos
+from .polyphonic_stage_envelope import EnvelopeSpec, SampleEnvelope, ScheduledEnvelope
+from .polyphonic_subtractive import (
+    MAX_BATCH_FRAMES, MIN_BATCH_FRAMES, MIN_BATCH_STAGES, SubtractiveFilter,
+    process_filter_batch,
+)
+from .wavetable import _harmonic_amplitude
 
 RATES = (24000, 44100, 48000, 96000)
 MAX_NOTES = 4096
@@ -82,7 +92,118 @@ class Timbre:
             raise SynthesisError('expected Envelope')
 
 
-# Synthetic modal profiles, not measured acoustic instrument replicas.
+@dataclass(frozen=True, slots=True)
+class SpectralPartial:
+    """One independently phased exponential mode relative to the note pitch."""
+
+    ratio: float
+    amplitude: float
+    phase: float = 0.  # cycles
+    damping: float = 0.  # inverse seconds
+
+    def __post_init__(self):
+        number(self.ratio, 'partial ratio', .125, 64.)
+        number(self.amplitude, 'partial amplitude', -1., 1.)
+        number(self.phase, 'partial phase', -1., 1.)
+        number(self.damping, 'partial damping', 0., 120.)
+
+
+@dataclass(frozen=True, slots=True)
+class SpectrumTimbre:
+    partials: tuple[SpectralPartial, ...]
+    envelope: Envelope
+
+    def __post_init__(self):
+        if type(self.partials) is not tuple or not 1 <= len(self.partials) <= 48:
+            raise SynthesisError('expected 1..48 spectral partials')
+        if any(type(partial) is not SpectralPartial for partial in self.partials):
+            raise SynthesisError('expected SpectralPartial entries')
+        if not any(partial.amplitude for partial in self.partials):
+            raise SynthesisError('timbre must contain a nonzero partial')
+        if type(self.envelope) is not Envelope:
+            raise SynthesisError('expected Envelope')
+
+
+@dataclass(frozen=True, slots=True)
+class FMTimbre:
+    """A sine carrier and sine modulator sharing a note's pitch trajectory.
+
+    The modulation index is in radians. Velocity can scale its depth per
+    voice; operator phases are expressed in cycles.
+    """
+
+    carrier_ratio: float
+    modulator_ratio: float
+    index: float
+    envelope: Envelope
+    carrier_phase: float = 0.
+    modulator_phase: float = 0.
+    velocity_index: float = 1.
+    operator_envelope: FMEnvelope | None = None
+
+    def __post_init__(self):
+        number(self.carrier_ratio, 'carrier ratio', .125, 16.)
+        number(self.modulator_ratio, 'modulator ratio', .125, 16.)
+        number(self.index, 'FM index', 0., MAX_INDEX)
+        number(self.carrier_phase, 'carrier phase', -1., 1.)
+        number(self.modulator_phase, 'modulator phase', -1., 1.)
+        number(self.velocity_index, 'velocity index sensitivity', 0., 1.)
+        if self.operator_envelope is not None and type(self.operator_envelope) is not FMEnvelope:
+            raise SynthesisError('expected FMEnvelope operator envelope')
+        if type(self.envelope) is not Envelope:
+            raise SynthesisError('expected Envelope')
+
+
+@dataclass(frozen=True, slots=True)
+class SubtractiveTimbre:
+    """Band-limited oscillator followed by a resonant low-pass voice filter."""
+
+    waveform: str
+    cutoff_hz: float
+    envelope: Envelope
+    q: float = .7071067811865476
+    bright_cutoff_hz: float | None = None
+    filter_envelope: Envelope = Envelope(.012, .24, .15, .12)
+    key_tracking: float = 0.
+    harmonics: int = 24
+
+    def __post_init__(self):
+        if type(self.waveform) is not str or self.waveform not in ('saw', 'square', 'triangle'):
+            raise SynthesisError('subtractive waveform must be saw, square or triangle')
+        number(self.cutoff_hz, 'cutoff hz', 40., 36000.)
+        number(self.q, 'subtractive Q', .60, 4.)
+        if self.bright_cutoff_hz is not None:
+            number(self.bright_cutoff_hz, 'bright cutoff hz', self.cutoff_hz, 36000.)
+        number(self.key_tracking, 'filter key tracking', 0., 1.)
+        integer(self.harmonics, 'subtractive harmonic count', 1, 32)
+        if type(self.envelope) is not Envelope or type(self.filter_envelope) is not Envelope:
+            raise SynthesisError('expected amplitude and filter envelopes')
+
+
+@dataclass(frozen=True, slots=True)
+class PluckedStringTimbre:
+    """Fixed-delay Karplus–Strong string; shared ADSR handles its note gate."""
+
+    envelope: Envelope
+    damping: float = .992
+    brightness: float = .48
+    pluck_position: float = .22
+    excitation_smoothing: int = 3
+
+    def __post_init__(self):
+        if type(self.envelope) is not Envelope:
+            raise SynthesisError('expected Envelope')
+        number(self.damping, 'string damping', .80, .99999)
+        number(self.brightness, 'string brightness', 0., 1.)
+        number(self.pluck_position, 'pluck position', .02, .48)
+        integer(self.excitation_smoothing, 'excitation smoothing', 1, 15)
+
+    def _feedback_controls(self):
+        return StringVoice(self.damping, self.brightness, self.pluck_position,
+                           0, 0, self.excitation_smoothing)
+
+
+# Synthetic profiles, not measured acoustic instrument replicas.
 PRESETS = {
     'keys': Timbre((1., .34, .20, .09, .055, .03, .014, .008), .38, .8, .65,
                    Envelope(.006, .25, .66, .18)),
@@ -90,7 +211,25 @@ PRESETS = {
                     2.6, .85, .7, Envelope(.003, .24, .45, .14)),
     'pad': Timbre((1., .28, .12, .22, .055, .10, .025, .04, .012, .015),
                   0., 1., .35, Envelope(.28, .35, .84, .55)),
+    'string': PluckedStringTimbre(Envelope(.001, .15, .83, .18)),
     'sine': Timbre((1.,), 0., 0., 0., Envelope(.01, 0., 1., .10)),
+    # Strong high-velocity operator modulation makes a synthetic electric key.
+    'fm_keys': FMTimbre(1., 2., 2.4, Envelope(.006, .35, .42, .23), velocity_index=.85),
+    'sub_bass': SubtractiveTimbre(
+        'saw', 180., Envelope(.006, .19, .74, .16), q=.92,
+        bright_cutoff_hz=1700., filter_envelope=Envelope(.007, .16, .23, .12),
+        key_tracking=.28,
+    ),
+    # An illustrative free-decay struck resonator: inharmonic modes and
+    # frequency-dependent damping, not fitted to a particular physical bell.
+    'bell': SpectrumTimbre((
+        SpectralPartial(1., .9, 0., 2.3),
+        SpectralPartial(2.01, .58, .08, 3.4),
+        SpectralPartial(2.76, .42, -.10, 5.6),
+        SpectralPartial(4.07, .29, .24, 7.8),
+        SpectralPartial(5.43, .18, -.19, 11.7),
+        SpectralPartial(7.31, .11, .14, 19.5),
+    ), Envelope(.002, .45, .55, .7)),
 }
 
 
@@ -108,6 +247,7 @@ class Note:
     vibrato_hz: float = 5.
     pitch_curve: tuple[PitchPoint, ...] = ()
     expression_curve: tuple[ExpressionPoint, ...] = ()
+    modulation: tuple[VoiceLFO, ...] = ()
 
     def __post_init__(self):
         if type(self.identity) is not str or not 1 <= len(self.identity) <= 80:
@@ -130,6 +270,10 @@ class Note:
             raise SynthesisError('expression_curve must be a bounded tuple')
         if any(type(point) is not ExpressionPoint for point in self.expression_curve):
             raise SynthesisError('invalid expression curve entry')
+        if type(self.modulation) is not tuple:
+            raise SynthesisError('modulation must be a tuple')
+        if self.modulation:
+            check_lfos(self.modulation, self.vibrato_depth)
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +301,40 @@ class Settings:
             raise SynthesisError('gain_mode must be fixed or score')
         if type(self.bandlimit_mode) is not str or self.bandlimit_mode not in ('conservative', 'adaptive'):
             raise SynthesisError('bandlimit_mode must be conservative or adaptive')
+
+
+@dataclass(frozen=True, slots=True)
+class DelayBus:
+    """One shared, independent-channel feedback delay after the dry mix."""
+
+    frames: int
+    wet: float = .25
+    feedback: float = .25
+
+    def __post_init__(self):
+        integer(self.frames, 'delay bus frames', 1, max(RATES))
+        number(self.wet, 'delay bus wet', 0., 1.)
+        number(self.feedback, 'delay bus feedback', -.95, .95)
+
+    def _parameters(self, rate):
+        if self.frames > rate:
+            raise SynthesisError('delay bus offset exceeds one second')
+        decay = abs(self.feedback)
+        dry = 1. - self.wet
+        # DC/triangle-inequality bound for either sign of feedback. Positive
+        # slack covers separately rounded recurrence and wet/dry operations.
+        scale = (dry + self.wet / (1. - decay)) * (1. + 1e-12)
+        dry, wet = dry / scale, self.wet / scale
+        # Beyond k whole delays of silence, the worst omitted wet sample
+        # cannot exceed wet * |feedback|**k/(1-|feedback|) at unit input.
+        tail = self.frames
+        residual = wet * decay / (1. - decay)
+        while residual > 1e-4:
+            tail += self.frames
+            if tail > 8 * rate:
+                raise SynthesisError('delay bus tail exceeds eight seconds at -80 dBFS')
+            residual *= decay
+        return dry, wet, tail
 
 
 def _smooth(x):
@@ -191,12 +369,16 @@ def envelope_values(age, gate, attack, decay, sustain, release):
     return np.where(age < gate, held_envelope(age, attack, decay, sustain), tail)
 
 
-def _seed_phase(seed, index):
+def _voice_seed(seed, index):
     # Fixed 32-bit integer mixer; independent of Python hash randomization.
     x = (seed ^ ((index+1)*0x9E3779B9)) & 0xffffffff
     x = ((x ^ (x >> 16))*0x85EBCA6B) & 0xffffffff
     x = ((x ^ (x >> 13))*0xC2B2AE35) & 0xffffffff
-    return TAU*((x ^ (x >> 16))/2**32)
+    return x ^ (x >> 16)
+
+
+def _seed_phase(seed, index):
+    return TAU*(_voice_seed(seed, index)/2**32)
 
 
 @dataclass(slots=True)
@@ -220,6 +402,23 @@ class _Voice:
     vibrato_margin: float = 0.
     stolen_at: int | None = None
     stolen_end: int | None = None
+    # None identifies the legacy integer-harmonic recurrence; an empty
+    # tuple identifies a fully pruned spectral voice (silence).
+    spectrum: tuple[tuple[float, float, float, float], ...] | None = None
+    filtering: SubtractiveFilter | None = None
+    filter_envelope: tuple[int, int, float, int] | None = None
+
+    string_controls: StringVoice | None = None
+    string_delay: int = 0
+    string_seed: int = 0
+    string_state: _StringFeedback | None = None
+    modulation: VoiceModulation | None = None
+    staged_shape: SampleEnvelope | None = None
+    staged_state: ScheduledEnvelope | None = None
+    fm_shape: SampleEnvelope | None = None
+    fm_state: ScheduledEnvelope | None = None
+    fm_index_range: tuple[float, float] = (0., 0.)
+    fm_bands: tuple[tuple[int, float, float, float], ...] = ()
 
     @property
     def finish(self):
@@ -230,18 +429,65 @@ class _Voice:
         return bool(self.partials and self.partials[-1][0] > 4*len(self.partials))
 
     @property
+    def amplitude_bound(self):
+        if self.string_controls is not None:
+            return (self.note.velocity/127.)**1.25
+        if self.fm_shape is not None:
+            return (self.note.velocity/127.)**1.25 if self.fm_bands else 0.
+        if self.spectrum is None:
+            return math.fsum(abs(a) for _, a, _ in self.partials)
+        return math.fsum(abs(a) for _, a, _, _ in self.spectrum)
+
+    @property
+    def start_work(self):
+        if self.string_controls is None:
+            return 0
+        return (self.string_controls.excitation_smoothing + 8) * self.string_delay
+
+    @property
     def work_per_frame(self):
         # Account for oscillator recurrence, amplitude/damping operations and
         # bounded automation lookup. Conservative units, not measured CPU cycles.
-        if not self.partials:
-            return 1
-        oscillator = len(self.partials)*4 if self.direct_partials else self.partials[-1][0]
-        return (max(oscillator, len(self.partials)) +
+        modulation_cost = 0 if self.modulation is None else self.modulation.work_per_frame
+        staged_cost = 12 if self.staged_shape is not None else 0
+        if self.string_controls is not None:
+            return 16 + (7 if self.expression is not None else 0) + modulation_cost
+        if self.fm_shape is not None:
+            count = len(self.fm_bands)
+            oscillator = 16*count + 32 if count else 1
+        elif self.spectrum is not None:
+            count = len(self.spectrum)
+            if not count:
+                return 1
+            # Independent ratio, modulo, sine, coefficient, possible decay.
+            oscillator = 8 * count
+        else:
+            count = len(self.partials)
+            if not count:
+                return 1 + staged_cost + modulation_cost
+            oscillator = count*4 if self.direct_partials else self.partials[-1][0]
+        return (max(oscillator, count) +
                 (8 if self.trajectory is not None else 0) +
                 (7 if self.expression is not None else 0) +
-                (4 * len(self.partials) if self.adaptive else 0))
+                (4 * count if self.adaptive else 0) +
+                (self.filtering.work_per_frame if self.filtering is not None else 0) +
+                modulation_cost + staged_cost)
 
-    def values(self, clock):
+    def values(self, clock, *, prepare_filter=False):
+        if self.string_controls is not None:
+            # Allocate on rendering an admitted onset, not while compiling the
+            # score. Finished or stolen-out voices must not retain their delay
+            # ring through _pending, which deliberately retains the metadata.
+            if self.string_state is None:
+                self.string_state = _StringFeedback(
+                    self.string_delay, self.string_controls, self.string_seed)
+            y = self.string_state.render(clock.size)
+            if clock[-1] + 1 == self.finish:
+                self.string_state = None
+            y *= self.amplitude_bound
+            return self._shape(y, clock-self.note.start, self.note.stop-self.note.start, clock)
+        if (self.fm_shape is not None and not self.fm_bands) or self.spectrum == () or (self.filtering is not None and not self.partials):
+            return np.zeros_like(clock)
         n = clock - self.note.start
         t = n / self.rate
         # Integral of sinusoidal instantaneous frequency. Absolute age avoids
@@ -258,17 +504,22 @@ class _Voice:
             w = TAU*self.note.vibrato_hz
             cycles = cycles + self.frequency*self.note.vibrato_depth/w * (
                 math.cos(self.phase)-np.cos(w*t+self.phase))
-        phase = TAU*np.remainder(cycles, 1.)
+        pitch_lfo = self.modulation if self.modulation is not None and self.modulation.pitch else None
+        if pitch_lfo is not None:
+            cycles = cycles + self.frequency*pitch_lfo.pitch_integral(t)
+        phase = TAU*np.remainder(cycles, 1.) if self.spectrum is None and self.fm_shape is None else None
         y = np.zeros_like(t)
         # When adaptive, fade harmonic gain continuously against the *actual*
         # instantaneous frequency. No phase reset or discontinuous harmonic
         # insertion. A 7%-of-sample-rate transition is deliberately wider
         # than the pitch trajectory's 5-ms minimum segment.
         current_hz = None
-        if self.adaptive and self.partials:
+        if self.adaptive and (self.partials or self.spectrum or self.fm_bands):
             ratio = instantaneous_ratio if instantaneous_ratio is not None else 1.0
             modulation = (self.note.vibrato_depth*np.sin(TAU*self.note.vibrato_hz*t+self.phase)
                           if self.note.vibrato_depth else 0.0)
+            if pitch_lfo is not None:
+                modulation = modulation + pitch_lfo.pitch_offset(t)
             current_hz = self.frequency*(ratio + modulation)
         # Most partials are below the taper band for the *entire* block.
         # Use a single min/max reduction per voice rather than running NumPy
@@ -288,7 +539,37 @@ class _Voice:
             normalized = (order*current_hz + self.vibrato_margin)/self.rate
             a = np.clip((normalized-.38)/.07,0.,1.)
             return 1. - a*a*(3.-2.*a)
-        if self.partials and self.direct_partials:
+        if self.fm_shape is not None:
+            if self.fm_state is None:
+                self.fm_state = ScheduledEnvelope(self.fm_shape, self.note.stop-self.note.start)
+            levels = np.array(self.fm_state.render(int(n[0]), n.size), dtype=np.float64)
+            if clock[-1] + 1 == self.finish:
+                self.fm_state = None
+            base, span = self.fm_index_range
+            interpolate = weight_columns(base + span*levels)
+            for order, ratio, coefficient, offset in self.fm_bands:
+                scale = partial_scale(ratio)
+                if isinstance(scale, float) and scale == 0.:
+                    continue
+                term = (coefficient * interpolate(order)
+                        * np.sin(TAU*np.remainder(ratio*cycles + offset, 1.)))
+                if not (isinstance(scale, float) and scale == 1.):
+                    term *= scale
+                y += term
+        elif self.spectrum is not None:
+            for ratio, coefficient, offset, damping in self.spectrum:
+                scale = partial_scale(ratio)
+                if isinstance(scale, float) and scale == 0.:
+                    continue
+                # Wrap *after* applying the ratio. Wrapping the fundamental
+                # first would reset a noninteger partial at every base cycle.
+                term = coefficient*np.sin(TAU*np.remainder(ratio*cycles + offset, 1.))
+                if not (isinstance(scale, float) and scale == 1.):
+                    term *= scale
+                if damping:
+                    term *= np.exp(-damping*t)
+                y += term
+        elif self.partials and self.direct_partials:
             # Sparse spectra: avoid traversing absent harmonic orders.
             for k, coefficient, damping in self.partials:
                 scale = partial_scale(k) if self.adaptive else 1.
@@ -321,51 +602,163 @@ class _Voice:
                 if damping:
                     term *= np.exp(-damping*t)
                 y += term
-        y *= envelope_values(n, self.note.stop-self.note.start, self.attack,
-                             self.decay, self.sustain, self.release)
+        gate = self.note.stop-self.note.start
+        if self.filtering is not None:
+            morph = (envelope_values(n, gate, *self.filter_envelope)
+                     if self.filter_envelope is not None else None)
+            if prepare_filter:
+                return self.filtering, y, int(n[0]), morph
+            y = self.filtering.process(y, int(n[0]), morph)
+        return self._shape(y, n, gate, clock)
+
+    def _shape(self, y, n, gate, clock):
+        if self.staged_shape is None:
+            y *= envelope_values(n, gate, self.attack, self.decay, self.sustain, self.release)
+        else:
+            if self.staged_state is None:
+                # Only an admitted voice allocates mutable state; each
+                # repeated pitch keeps its own note lifetime and gate.
+                self.staged_state = ScheduledEnvelope(self.staged_shape, gate)
+            y *= self.staged_state.render(int(n[0]), n.size)
+            if clock[-1] + 1 == self.finish:
+                self.staged_state = None
         if self.expression is not None:
             y *= self.expression.evaluate(n)
+        if self.modulation is not None and self.modulation.gain:
+            y *= self.modulation.gain_at(n/self.rate)
         if self.stolen_at is not None:
             y *= 1.-_smooth((clock-self.stolen_at)/(self.stolen_end-self.stolen_at))
         return y
 
 
-def _compile(note, index, settings, timbre):
+def _compile_spectrum(timbre, velocity, cut):
+    velocity_gain = velocity**1.25
+    if type(timbre) is SpectrumTimbre:
+        norm = math.fsum(abs(partial.amplitude) for partial in timbre.partials)
+        # Normalize by the original bank, not gliding frequency-dependent
+        # survivors, to avoid surprising gain jumps or register changes.
+        candidates = (
+            (partial.ratio, partial.amplitude / norm, partial.phase, partial.damping)
+            for partial in timbre.partials
+        )
+    else:
+        depth = timbre.index * (1. - timbre.velocity_index*(1. - velocity))
+        candidates = (
+            (ratio, amplitude, phase, 0.)
+            for ratio, amplitude, phase in phase_sidebands(
+                depth, timbre.carrier_ratio, timbre.modulator_ratio,
+                timbre.carrier_phase, timbre.modulator_phase,
+            )
+        )
+    result = []
+    for ratio, amplitude, phase, damping in candidates:
+        coefficient = amplitude * cut(ratio) * velocity_gain
+        if coefficient:
+            result.append((ratio, coefficient, phase, damping))
+    return tuple(result)
+
+
+def _compile(note, index, settings, timbre, envelope=None):
+    if envelope is not None and type(timbre) is not Timbre:
+        raise SynthesisError(f'note {note.identity}: staged envelope supports additive voices only')
+    staged_shape = envelope.compile(settings.sample_rate) if envelope is not None else None
     f = note_frequency(note.key, note.bend_cents, settings.concert_a)
+    modulation = VoiceModulation.compile(note.modulation, settings.sample_rate) if note.modulation else None
+    if type(timbre) is PluckedStringTimbre and (
+            note.pitch_curve or note.vibrato_depth or (modulation is not None and modulation.pitch)):
+        raise SynthesisError(f'note {note.identity}: fixed-delay string does not support dynamic pitch')
     # Conservative static cutoff for the entire vibrato trajectory, with a
     # smooth transition from 0.38 Fs to 0.45 Fs and extra FM sideband margin.
     trajectory = PitchTrajectory.compile(note.pitch_curve, settings.sample_rate, note.stop-note.start) if note.pitch_curve else None
+    depth = note.vibrato_depth
+    if modulation is not None:
+        depth += modulation.pitch_depth
     if trajectory is None:
-        highest = f*(1.+note.vibrato_depth)
+        highest = f*(1.+depth)
     else:
-        highest = f*(trajectory.maximum+note.vibrato_depth)
+        highest = f*(trajectory.maximum+depth)
     if highest >= .45*settings.sample_rate:
         raise SynthesisError(f'note {note.identity}: fundamental exceeds supported band')
     expression = (ExpressionTrajectory.compile(note.expression_curve,settings.sample_rate,note.stop-note.start)
                   if note.expression_curve else None)
     velocity = note.velocity/127.
-    norm = sum(abs(x) for x in timbre.amplitudes)
     partials = []
     # Conservative mode uses a fixed high-water cutoff. Adaptive mode uses
     # the minimum pitch to decide whether a partial can *ever* be audible,
     # then applies a continuously varying taper at render time.
-    lowest = f*((trajectory.minimum if trajectory is not None else 1.) - note.vibrato_depth)
+    lowest = f*((trajectory.minimum if trajectory is not None else 1.) - depth)
     margin = 8*note.vibrato_hz if note.vibrato_depth else 0.
-    for k, a in enumerate(timbre.amplitudes, 1):
-        worst = k*(lowest if settings.bandlimit_mode == 'adaptive' else highest) + margin
+    if modulation is not None:
+        margin += modulation.pitch_margin_hz
+    def cutoff(ratio):
+        worst = ratio*(lowest if settings.bandlimit_mode == 'adaptive' else highest) + margin
         u = max(0., min(1., (worst/settings.sample_rate-.38)/.07))
         taper = 1.-u*u*(3.-2.*u)
         if settings.bandlimit_mode == 'adaptive':
             taper = 1. if taper else 0.
-        coefficient = a/norm * taper * velocity**1.25 * math.exp(-timbre.brightness*(1.-velocity)*(k-1)/4)
-        if coefficient:
-            partials.append((k, coefficient, timbre.damping*k**timbre.damping_power))
+        return taper
+    filtering = None
+    filter_envelope = None
+    string = {}
+    dynamic_fm = {}
+    if type(timbre) is FMTimbre and timbre.operator_envelope is not None and timbre.index:
+        operator = timbre.operator_envelope
+        if operator.floor != 1.:
+            shape = operator.shape.compile(settings.sample_rate)
+            if note.stop-note.start + shape.release > MAX_SECONDS*settings.sample_rate:
+                raise SynthesisError(f'note {note.identity}: FM operator envelope exceeds the sample clock')
+            depth = timbre.index * (1. - timbre.velocity_index*(1. - velocity))
+            margin += operator.taper_margin_hz
+            bands = dynamic_bands(timbre, cutoff, velocity**1.25)
+            dynamic_fm = dict(fm_shape=shape, fm_bands=bands,
+                              fm_index_range=(operator.floor*depth, (1.-operator.floor)*depth))
+    if type(timbre) is PluckedStringTimbre:
+        controls = timbre._feedback_controls()
+        delay = round(settings.sample_rate/f - (1. - controls.brightness)/2.)
+        if not MIN_STRING_DELAY <= delay <= MAX_STRING_DELAY:
+            raise SynthesisError(f'note {note.identity}: string outside stable feedback loop range')
+        string = dict(string_controls=controls, string_delay=delay,
+                      string_seed=_voice_seed(settings.seed, index))
+        spectrum = None
+    elif type(timbre) is Timbre:
+        norm = sum(abs(x) for x in timbre.amplitudes)
+        for k, a in enumerate(timbre.amplitudes, 1):
+            coefficient = a/norm * cutoff(k) * velocity**1.25 * math.exp(-timbre.brightness*(1.-velocity)*(k-1)/4)
+            if coefficient:
+                partials.append((k, coefficient, timbre.damping*k**timbre.damping_power))
+        spectrum = None
+    elif type(timbre) is SubtractiveTimbre:
+        # Fourier weights and the ordinary harmonic path avoid introducing
+        # a discontinuous, aliasing oscillator ahead of the causal filter.
+        amplitudes = tuple(_harmonic_amplitude(timbre.waveform, k) for k in range(1, timbre.harmonics+1))
+        norm = math.fsum(abs(a) for a in amplitudes)
+        for k, amplitude in enumerate(amplitudes, 1):
+            coefficient = amplitude/norm * cutoff(k) * velocity**1.25
+            if coefficient:
+                partials.append((k, coefficient, 0.))
+        spectrum = None
+        tracking = (f/440.)**timbre.key_tracking
+        def tracked(hz):
+            return min(.42*settings.sample_rate, max(40., hz*tracking))
+        bright = None if timbre.bright_cutoff_hz is None else tracked(timbre.bright_cutoff_hz)
+        filtering = SubtractiveFilter(settings.sample_rate, tracked(timbre.cutoff_hz), bright, timbre.q)
+        if filtering.bright is not None:
+            attack, decay, release = timbre.filter_envelope.frames(settings.sample_rate)
+            filter_envelope = (attack, decay, timbre.filter_envelope.sustain, release)
+    elif dynamic_fm:
+        spectrum = None
+    else:
+        spectrum = _compile_spectrum(timbre, velocity, cutoff)
     a, d, r = timbre.envelope.frames(settings.sample_rate)
+    if staged_shape is not None:
+        r = staged_shape.release
     theta = (note.pan+1)*math.pi/4
     return _Voice(note, index, settings.sample_rate, f, _seed_phase(settings.seed,index),
                   tuple(partials), a, d, r, timbre.envelope.sustain,
                   math.cos(theta), math.sin(theta), note.stop+r, trajectory, expression,
-                  settings.bandlimit_mode == 'adaptive', margin)
+                  settings.bandlimit_mode == 'adaptive', margin, spectrum=spectrum,
+                  filtering=filtering, filter_envelope=filter_envelope,
+                  modulation=modulation, staged_shape=staged_shape, **string, **dynamic_fm)
 
 
 @dataclass(slots=True)
@@ -395,7 +788,7 @@ def _score_gain(voices, settings):
     """
     events = []
     for v in voices:
-        amplitude = math.fsum(abs(a) for _, a, _ in v.partials)
+        amplitude = v.amplitude_bound
         bounds = (amplitude,) if settings.channels == 1 else (amplitude*v.left, amplitude*v.right)
         events.append((v.note.start, 1, bounds))
         events.append((v.end, -1, bounds))
@@ -421,30 +814,60 @@ class PolyphonicRenderer:
     At most P active and P fading voices; if the latter pool is full, new
     notes are rejected (counted), never silently truncate an existing fade.
     """
-    def __init__(self, notes, settings=Settings(), *, duration_frames=None, timbres=None):
+    def __init__(self, notes, settings=Settings(), *, duration_frames=None, timbres=None,
+                 delay_bus=None, voice_envelopes=None):
         if type(settings) is not Settings:
             raise SynthesisError('expected Settings')
         if not isinstance(notes, (tuple,list)) or len(notes)>MAX_NOTES:
             raise SynthesisError('notes must be a bounded list or tuple')
         if any(type(n) is not Note for n in notes):
             raise SynthesisError('expected Note entries')
-        if len({n.identity for n in notes}) != len(notes):
+        identities = {n.identity for n in notes}
+        if len(identities) != len(notes):
             raise SynthesisError('duplicate note identity')
+        if voice_envelopes is not None and (type(voice_envelopes) is not dict or any(
+                type(key) is not str or key not in identities or type(shape) is not EnvelopeSpec
+                for key, shape in voice_envelopes.items())):
+            raise SynthesisError('voice_envelopes must map existing note identities to EnvelopeSpec')
+        envelope_bank = {} if voice_envelopes is None else voice_envelopes
         bank = dict(PRESETS)
         if timbres is not None:
-            if type(timbres) is not dict or any(k not in bank or type(v) is not Timbre for k,v in timbres.items()):
+            if type(timbres) is not dict or any(
+                k not in bank or type(v) not in (Timbre, FMTimbre, SpectrumTimbre, SubtractiveTimbre, PluckedStringTimbre)
+                for k, v in timbres.items()
+            ):
                 raise SynthesisError('custom timbres must replace known presets')
             bank.update(timbres)
         self.settings = settings
-        self._pending = sorted((_compile(n,i,settings,bank[n.instrument]) for i,n in enumerate(notes)),
-                               key=lambda v:(v.note.start,v.index))
+        self._pending = sorted((_compile(n,i,settings,bank[n.instrument],envelope_bank.get(n.identity))
+                                for i,n in enumerate(notes)), key=lambda v:(v.note.start,v.index))
         required = max((v.end for v in self._pending), default=0)
         self.frames = required if duration_frames is None else integer(duration_frames,'duration_frames',0,MAX_SECONDS*settings.sample_rate)
         if not required <= self.frames <= MAX_SECONDS*settings.sample_rate:
             raise SynthesisError('duration must include every release and fit the duration budget')
-        work = sum((v.end-v.note.start)*v.work_per_frame for v in self._pending)
+        work = sum(v.start_work + (v.end-v.note.start)*v.work_per_frame
+                   for v in self._pending)
         if work > MAX_WORK:
             raise SynthesisError('partial-frame work exceeds budget')
+        self._delay = None
+        if delay_bus is not None:
+            if type(delay_bus) is not DelayBus:
+                raise SynthesisError('expected DelayBus')
+            if delay_bus.frames > settings.sample_rate:
+                raise SynthesisError('delay bus offset exceeds one second')
+            if delay_bus.wet and self.frames and self._pending:
+                dry, wet, tail = delay_bus._parameters(settings.sample_rate)
+                total = self.frames + tail
+                if total > MAX_SECONDS * settings.sample_rate:
+                    raise SynthesisError('delay bus tail exceeds score duration budget')
+                # Same conservative per-frame cost as the existing mixer insert.
+                if work + 8 * settings.channels * total > MAX_WORK:
+                    raise SynthesisError('delay bus work exceeds budget')
+                from .sample_mix_effects import DelayInsert, InsertProcessor
+                config = DelayInsert(delay_bus.frames, dry, wet, delay_bus.feedback)
+                self._delay = InsertProcessor(config, settings.channels, settings.sample_rate)
+                self.frames = total
+        self._has_filters = any(v.filtering is not None for v in self._pending)
         self._active = []
         self._tails = []
         self._cursor = 0
@@ -495,10 +918,33 @@ class PolyphonicRenderer:
             voices = sorted(self._active+self._tails,key=lambda v:v.index)
             if voices:
                 end = min(end,*(v.finish for v in voices))
-            clock = np.arange(self.position,end,dtype=np.float64)
+            filtered = None
+            clock = None
+            if (self._has_filters and 2*len(voices) >= MIN_BATCH_STAGES
+                    and end-self.position >= MIN_BATCH_FRAMES):
+                bank = [v for v in voices if v.filtering is not None and v.partials]
+                stages = sum(1 + (v.filtering.bright is not None) for v in bank)
+                if stages >= MIN_BATCH_STAGES:
+                    end = min(end, self.position + MAX_BATCH_FRAMES)
+                    clock = np.arange(self.position, end, dtype=np.float64)
+                    try:
+                        blocks = [v.values(clock, prepare_filter=True) for v in bank]
+                    except MemoryError:
+                        blocks = None
+                    outputs = None if blocks is None else process_filter_batch(blocks)
+                    if outputs is not None:
+                        filtered = {v.index: y for v, y in zip(bank, outputs)}
+            if clock is None:
+                clock = np.arange(self.position,end,dtype=np.float64)
             dest = out[self.position-origin:end-origin]
             for voice in voices:
-                y = voice.values(clock)*self._gain
+                y = None if filtered is None else filtered.get(voice.index)
+                if y is None:
+                    y = voice.values(clock)
+                else:
+                    y = voice._shape(y, clock - voice.note.start,
+                                     voice.note.stop - voice.note.start, clock)
+                y = y*self._gain
                 if self.settings.channels == 1:
                     dest[:,0] += y
                 else:
@@ -506,6 +952,8 @@ class PolyphonicRenderer:
                     dest[:,1] += voice.right*y
             self.position = end
         if out.size:
+            if self._delay is not None:
+                out = self._delay.process(out.T, origin).T
             self.stats.peak = max(self.stats.peak,float(np.max(np.abs(out))))
             self.stats.sum_squares += float(np.sum(out*out))
             self.stats.clipping += int(np.count_nonzero(np.abs(out)>1.))

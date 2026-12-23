@@ -1,0 +1,12 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {"sample_rate": 24000, "polyphony": 5, "seed": 1267, "gain_mode": "score"},
+  "notes": [
+    {"identity": "air", "start": 0, "stop": 16000, "key": 60, "velocity": 52, "instrument": "pad", "pan": -0.1},
+    {"identity": "bass", "start": 720, "stop": 8200, "key": 36, "velocity": 101, "instrument": "sub_bass", "pan": 0},
+    {"identity": "string-low", "start": 1800, "stop": 8600, "key": 48, "velocity": 115, "instrument": "string", "pan": -0.5},
+    {"identity": "electric", "start": 3270, "stop": 8300, "key": 64, "velocity": 87, "instrument": "fm_keys", "pan": 0.35},
+    {"identity": "bell", "start": 5620, "stop": 7900, "key": 72, "velocity": 84, "instrument": "bell", "pan": 0.55},
+    {"identity": "string-high", "start": 10320, "stop": 14900, "key": 67, "velocity": 107, "instrument": "string", "pan": -0.35}
+  ]
+}

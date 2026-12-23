@@ -1,4 +1,4 @@
-"""Explicit, bounded, incremental *local* PCM WAVE export.
+"""Explicit, bounded, incremental *local* RIFF/WAVE export.
 
 This is a transport utility for sequences of verified FramePacket objects.
 No neural inference, model weights, audio capture, network activity, or
@@ -15,13 +15,16 @@ from pathlib import Path
 import struct
 import tempfile
 
-from .contracts import check_rate, MAX_CHANNELS
+import numpy as np
+
+from .contracts import check_audio, check_rate, MAX_CHANNELS
 from .dither import QuantizationSettings, encode_pcm_bytes
 from .hashing import strict_sha256
 from .stream_dither import StreamDitherQuantizer
 from .errors import AudioContractError, AudioFormatError, AudioIntegrityError, AudioLimitError
 from .streaming import FramePacket
 from .waveio import MAX_WAV_BYTES
+from .wave_float_layout import FLOAT32_HEADER_BYTES, float32_header
 
 MAX_STREAM_SECONDS = 3_600
 MAX_STREAM_PACKET_FRAMES = 65_536
@@ -67,6 +70,50 @@ class WavPacketSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ExactWavStreamSpec:
+    """Opt-in strict normalized mono/stereo PCM16/24 or Float32 export.
+
+    Unlike WavPacketSpec, frames is the exact final length, not a bound.
+    This path does not add headroom scaling, saturation or dither.
+    """
+
+    sample_rate: int
+    channels: int
+    frames: int
+    encoding: str
+
+    def __post_init__(self) -> None:
+        check_rate(self.sample_rate)
+        if type(self.channels) is not int or self.channels not in (1, 2):
+            raise AudioContractError("exact WAV export requires mono or stereo")
+        if type(self.frames) is not int or self.frames <= 0:
+            raise AudioContractError("exact WAV export requires positive frames")
+        if type(self.encoding) is not str or self.encoding not in ("pcm16", "pcm24", "float32"):
+            raise AudioFormatError("exact WAV encoding must be pcm16, pcm24 or float32")
+        if self.frames > self.sample_rate * MAX_STREAM_SECONDS:
+            raise AudioLimitError("exact WAV export exceeds stream duration cap")
+        data = self.frames * self.bytes_per_frame
+        if self.header_bytes + data + (data & 1) > MAX_WAV_BYTES:
+            raise AudioLimitError("exact WAV export exceeds RIFF transport byte cap")
+
+    @property
+    def bits_per_sample(self) -> int:
+        return {"pcm16": 16, "pcm24": 24, "float32": 32}[self.encoding]
+
+    @property
+    def bytes_per_frame(self) -> int:
+        return self.channels * (self.bits_per_sample // 8)
+
+    @property
+    def maximum_frames(self) -> int:
+        return self.frames
+
+    @property
+    def header_bytes(self) -> int:
+        return FLOAT32_HEADER_BYTES if self.encoding == "float32" else _HEADER_BYTES
+
+
+@dataclass(frozen=True, slots=True)
 class WavPacketResult:
     path: Path
     sample_rate: int
@@ -75,6 +122,11 @@ class WavPacketResult:
     bits_per_sample: int
     bytes_written: int
     wav_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExactWavStreamResult(WavPacketResult):
+    encoding: str
 
 
 def _header(spec: WavPacketSpec, data_bytes: int) -> bytes:
@@ -103,11 +155,11 @@ class WavPacketWriter:
     """
 
     def __init__(
-        self, destination: str | Path, spec: WavPacketSpec, *,
+        self, destination: str | Path, spec: WavPacketSpec | ExactWavStreamSpec, *,
         overwrite: bool = False, create_parent: bool = False,
     ) -> None:
-        if not isinstance(spec, WavPacketSpec):
-            raise AudioContractError("Expected WavPacketSpec")
+        if not isinstance(spec, (WavPacketSpec, ExactWavStreamSpec)):
+            raise AudioContractError("Expected WavPacketSpec or ExactWavStreamSpec")
         if type(overwrite) is not bool or type(create_parent) is not bool:
             raise AudioContractError("WAV file-writing options must be boolean")
         dest = Path(destination)
@@ -122,8 +174,18 @@ class WavPacketWriter:
         self.overwrite = overwrite
         self._state = "open"
         self._frames = 0
-        self._dither = (StreamDitherQuantizer(spec.settings)
-                        if spec.settings.dither else None)
+        self._exact = spec if isinstance(spec, ExactWavStreamSpec) else None
+        self._float32 = self._exact is not None and spec.encoding == "float32"
+        self._header_bytes = spec.header_bytes if self._exact else _HEADER_BYTES
+        if self._exact:
+            self._pcm_spec = (None if self._float32 else WavPacketSpec(
+                spec.sample_rate, spec.channels, spec.frames,
+                QuantizationSettings(bits=spec.bits_per_sample),
+            ))
+        else:
+            self._pcm_spec = spec
+        self._dither = (StreamDitherQuantizer(self._pcm_spec.settings)
+                        if self._pcm_spec is not None and self._pcm_spec.settings.dither else None)
         self._fp = None
         self._scratch = None
         try:
@@ -133,7 +195,7 @@ class WavPacketWriter:
             )
             self._fp = fp
             self._scratch = Path(fp.name)
-            if fp.write(b"\0" * _HEADER_BYTES) != _HEADER_BYTES:
+            if fp.write(b"\0" * self._header_bytes) != self._header_bytes:
                 raise OSError("Cannot initialize temporary WAVE header")
         except BaseException:
             self.abort()
@@ -165,27 +227,56 @@ class WavPacketWriter:
             raise AudioContractError("WAV stream sample clock changed")
         if packet.channels != self.spec.channels:
             raise AudioContractError("WAV stream channel count changed")
-        if packet.start_frame != self._frames:
+        self._put_samples(packet.start_frame, packet.frames, packet.samples)
+
+    def push_samples(self, start_frame: int, samples: np.ndarray) -> None:
+        """Append raw channel-first float samples under an ExactWavStreamSpec.
+
+        Validate before Float32 narrowing. For preconstructed FramePackets
+        strict validation can only inspect their already canonicalized samples.
+        """
+        if self._state != "open":
+            raise AudioContractError("WAV packet writer is not open")
+        if self._exact is None:
+            raise AudioContractError("raw block export requires ExactWavStreamSpec")
+        if type(start_frame) is not int:
+            raise AudioContractError("exact WAV start_frame must be an integer")
+        if not isinstance(samples, np.ndarray) or samples.ndim != 2:
+            raise AudioContractError("exact WAV samples must be a channel-first array")
+        if samples.shape[0] != self.spec.channels:
+            raise AudioContractError("WAV stream channel count changed")
+        if samples.shape[1] == 0:
+            raise AudioContractError("WAV stream cannot append an empty block")
+        self._put_samples(start_frame, samples.shape[1], samples)
+
+    def _put_samples(self, start_frame: int, frames: int, samples: np.ndarray) -> None:
+        if start_frame != self._frames:
             raise AudioContractError("WAV stream packet gap, overlap or reordering")
-        if packet.frames > MAX_STREAM_PACKET_FRAMES:
+        if frames > MAX_STREAM_PACKET_FRAMES:
             raise AudioLimitError("WAV stream packet exceeds 65536-frame cap")
-        if packet.stop_frame > self.spec.maximum_frames:
+        stop_frame = start_frame + frames
+        if stop_frame > self.spec.maximum_frames:
             raise AudioLimitError("WAV stream exceeded declared maximum_frames")
-        # Packet validation and PCM encoding occur before changing file state.
-        encoded = (self._dither.encode(packet.samples)
-                   if self._dither is not None
-                   else encode_pcm_bytes(packet.samples, settings=self.spec.settings))
-        if len(encoded) != packet.frames * self.spec.bytes_per_frame:
-            raise AudioFormatError("WAV stream PCM encoder produced wrong byte count")
+        # Packet validation and encoding occur before changing file state.
+        if self._exact is not None:
+            check_audio(samples, allow_overrange=False)
+        if self._float32:
+            encoded = samples.T.astype("<f4", copy=False).tobytes(order="C")
+        elif self._dither is not None:
+            encoded = self._dither.encode(samples)
+        else:
+            encoded = encode_pcm_bytes(samples, settings=self._pcm_spec.settings)
+        if len(encoded) != frames * self.spec.bytes_per_frame:
+            raise AudioFormatError("WAV stream encoder produced wrong byte count")
         try:
             if self._fp.write(encoded) != len(encoded):
-                raise OSError("Short PCM write to scratch WAVE")
+                raise OSError("Short sample write to scratch WAVE")
         except BaseException:
             self.abort()
             raise
-        self._frames = packet.stop_frame
+        self._frames = stop_frame
 
-    def finish(self, *, expected_sha256: str | None = None) -> WavPacketResult:
+    def finish(self, *, expected_sha256: str | None = None) -> WavPacketResult | ExactWavStreamResult:
         """Finalize, fsync, verify optional digest, then atomically publish WAV.
 
         overwrite=False uses atomic hard-link create-if-absent; unsupported
@@ -198,16 +289,21 @@ class WavPacketWriter:
             raise AudioContractError("WAV packet writer already finalized")
         if expected_sha256 is not None:
             strict_sha256(expected_sha256)
+        if self._exact is not None and self._frames != self._exact.frames:
+            self.abort()
+            raise AudioIntegrityError("exact WAV stream did not receive all declared frames")
         if self._frames == 0:
             raise AudioContractError("Cannot finalize an empty WAV stream")
         data_bytes = self._frames * self.spec.bytes_per_frame
         padding = data_bytes & 1
-        size = _HEADER_BYTES + data_bytes + padding
+        size = self._header_bytes + data_bytes + padding
         try:
             if padding and self._fp.write(b"\0") != 1:
                 raise OSError("Cannot write WAVE data padding")
             self._fp.seek(0)
-            if self._fp.write(_header(self.spec, data_bytes)) != _HEADER_BYTES:
+            header = (float32_header(self.spec.sample_rate, self.spec.channels, self._frames)
+                      if self._float32 else _header(self._pcm_spec, data_bytes))
+            if len(header) != self._header_bytes or self._fp.write(header) != self._header_bytes:
                 raise OSError("Cannot finalize WAVE header")
             self._fp.flush()
             os.fsync(self._fp.fileno())
@@ -245,10 +341,13 @@ class WavPacketWriter:
                         "Atomic no-clobber WAV output unsupported on filesystem"
                     ) from exc
             self._state = "finished"
-            return WavPacketResult(
-                self.destination, self.spec.sample_rate, self.spec.channels,
-                self._frames, self.spec.settings.bits, size, actual_sha256,
-            )
+            common = (self.destination, self.spec.sample_rate, self.spec.channels,
+                      self._frames)
+            if self._exact is not None:
+                return ExactWavStreamResult(
+                    *common, self._exact.bits_per_sample, size, actual_sha256, self._exact.encoding,
+                )
+            return WavPacketResult(*common, self.spec.settings.bits, size, actual_sha256)
         except BaseException:
             self._state = "aborted"
             raise
