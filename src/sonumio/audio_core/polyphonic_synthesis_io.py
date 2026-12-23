@@ -16,6 +16,7 @@ from .polyphonic_synthesis import (
 )
 
 from .polyphonic_pitch import PitchPoint, MAX_PITCH_POINTS
+from .polyphonic_modulation import MAX_VOICE_LFOS, VoiceLFO
 from .polyphonic_expression import ExpressionPoint, MAX_EXPRESSION_POINTS
 
 FORMAT = 'sonumio-polyphonic-score-v1'
@@ -98,7 +99,7 @@ def parse_plan(data):
         obj = json.loads(data.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_constant)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise SynthesisError(f'invalid score JSON: {exc}') from exc
-    _object(obj,'score',('format','settings','notes','duration_frames','timbres','delay_bus','reverb_bus'),('format','notes'))
+    _object(obj,'score',('format','settings','notes','duration_frames','timbres','delay_bus','reverb_bus','compressor_bus'),('format','notes'))
     if obj['format'] != FORMAT:
         raise SynthesisError('unsupported score format')
     settings = Settings(**_object(obj.get('settings',{}),'settings',_names(Settings)))
@@ -119,6 +120,13 @@ def parse_plan(data):
                 raise SynthesisError('expression_curve must be a bounded array')
             row['expression_curve'] = tuple(ExpressionPoint(**_object(point,'expression point',
                 _names(ExpressionPoint),_names(ExpressionPoint))) for point in points)
+        if 'modulation' in row:
+            routes = row['modulation']
+            if type(routes) is not list or len(routes) > MAX_VOICE_LFOS:
+                raise SynthesisError('modulation must be an array of at most four LFO routes')
+            row['modulation'] = tuple(VoiceLFO(**_object(
+                route, 'LFO route', _names(VoiceLFO), ('target', 'frequency_hz', 'depth'),
+            )) for route in routes)
         notes.append(Note(**row))
     timbres = {
         name: _parse_timbre(row)
@@ -128,19 +136,23 @@ def parse_plan(data):
         raise SynthesisError('duration_frames must be an integer')
     delay = (DelayBus(**_object(obj['delay_bus'], 'delay_bus', _names(DelayBus), ('frames',)))
              if 'delay_bus' in obj else None)
-    if 'reverb_bus' not in obj:
-        return PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
-                                 timbres=timbres,delay_bus=delay)
-    from .polyphonic_reverb import ReverbScoreRenderer, parse_reverb_bus
-    reverb = parse_reverb_bus(obj['reverb_bus'], settings.sample_rate)
-    if reverb is not None:
-        if delay is not None and delay.wet > 0:
-            raise SynthesisError('reverb_bus and delay_bus cannot both be active')
-        if settings.channels != 2 or not notes:
-            raise SynthesisError('active reverb_bus requires a stereo score with notes')
+    compressor = None
+    if 'compressor_bus' in obj:
+        from .polyphonic_compressor import CompressorScoreRenderer, parse_compressor_bus
+        compressor = parse_compressor_bus(obj['compressor_bus'])
+    reverb = None
+    if 'reverb_bus' in obj:
+        from .polyphonic_reverb import ReverbScoreRenderer, parse_reverb_bus
+        reverb = parse_reverb_bus(obj['reverb_bus'], settings.sample_rate)
+        if reverb is not None:
+            if delay is not None and delay.wet > 0:
+                raise SynthesisError('reverb_bus and delay_bus cannot both be active')
+            if settings.channels != 2 or not notes:
+                raise SynthesisError('active reverb_bus requires a stereo score with notes')
     dry = PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
                              timbres=timbres,delay_bus=delay)
-    return dry if reverb is None else ReverbScoreRenderer(dry, reverb)
+    output = dry if reverb is None else ReverbScoreRenderer(dry, reverb)
+    return output if compressor is None else CompressorScoreRenderer(output, compressor)
 
 
 def _pcm24(block):

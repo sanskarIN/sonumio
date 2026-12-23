@@ -218,3 +218,32 @@ are rejected instead of truncating to fit. At most 1,536,000 bytes of
 ring storage are used (96 kHz stereo). No effect is allocated and output
 audio is unchanged when the field is absent or wet is 0. This is offline
 processing, not a real-time performance claim.
+
+
+## Opt-in voice modulation
+
+A score note may provide a `modulation` array of at most four sine LFO
+routes. For example, the two routes below add vibrato and tremolo to
+one voice. See `examples/polyphonic_voice_modulation.json`.
+
+```json
+[
+  {"target": "pitch", "frequency_hz": 5.5, "depth": 0.015,
+   "phase_cycles": 0.25, "fade_in": 0.08},
+  {"target": "gain", "frequency_hz": 3, "depth": 0.4, "fade_in": 0.03}
+]
+```
+
+Rate is 0.1–12 Hz and phase is 0–1 cycles (1 is the same as 0).
+The optional fade-in is 0–10 seconds, rounded once to frames; it
+smoothly introduces the modulation from note-on and does not reset at
+block boundaries, note-off or a steal fade. It defaults to zero, as does
+phase. Pitch routes add their instantaneous fractional frequency offsets;
+their aggregate depth including the legacy vibrato cannot exceed 0.04.
+A fixed-delay string supports gain routes, but rejects nonzero pitch
+routes because its feedback pitch is fixed. Gain depth is 0–1, gain
+routes multiply, and they attenuate only. They never raise the existing
+voice gain bound. Pitch routes are included in the conservative and
+adaptive band-limit bounds; a universal anti-alias guarantee is not
+made. Zero-depth and omitted routes take the legacy audio path. This
+is a score/Python feature; MIDI controllers and CLI flags are unchanged.
