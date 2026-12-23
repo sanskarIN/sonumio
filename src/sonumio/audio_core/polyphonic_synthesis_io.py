@@ -98,7 +98,7 @@ def parse_plan(data):
         obj = json.loads(data.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_constant)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise SynthesisError(f'invalid score JSON: {exc}') from exc
-    _object(obj,'score',('format','settings','notes','duration_frames','timbres','delay_bus'),('format','notes'))
+    _object(obj,'score',('format','settings','notes','duration_frames','timbres','delay_bus','reverb_bus'),('format','notes'))
     if obj['format'] != FORMAT:
         raise SynthesisError('unsupported score format')
     settings = Settings(**_object(obj.get('settings',{}),'settings',_names(Settings)))
@@ -128,8 +128,19 @@ def parse_plan(data):
         raise SynthesisError('duration_frames must be an integer')
     delay = (DelayBus(**_object(obj['delay_bus'], 'delay_bus', _names(DelayBus), ('frames',)))
              if 'delay_bus' in obj else None)
-    return PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
+    if 'reverb_bus' not in obj:
+        return PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
+                                 timbres=timbres,delay_bus=delay)
+    from .polyphonic_reverb import ReverbScoreRenderer, parse_reverb_bus
+    reverb = parse_reverb_bus(obj['reverb_bus'], settings.sample_rate)
+    if reverb is not None:
+        if delay is not None and delay.wet > 0:
+            raise SynthesisError('reverb_bus and delay_bus cannot both be active')
+        if settings.channels != 2 or not notes:
+            raise SynthesisError('active reverb_bus requires a stereo score with notes')
+    dry = PolyphonicRenderer(notes,settings,duration_frames=obj.get('duration_frames'),
                              timbres=timbres,delay_bus=delay)
+    return dry if reverb is None else ReverbScoreRenderer(dry, reverb)
 
 
 def _pcm24(block):
@@ -178,6 +189,9 @@ def render_wav(renderer, block_frames=4096):
               'duration_seconds':renderer.frames/settings.sample_rate,'seed':settings.seed,
               'sha256':sha256(data).hexdigest(),'bits':24, 'gain_mode':settings.gain_mode,
               'mix_gain':renderer.mix_gain, 'bandlimit_mode':settings.bandlimit_mode, **renderer.stats.summary()}
+    reverb_receipt = getattr(renderer, 'post_mix_reverb_receipt', None)
+    if reverb_receipt is not None:
+        report['post_mix_reverb'] = reverb_receipt()
     return data,report
 
 
@@ -201,10 +215,18 @@ def _run(args):
     try:
         _different_destination(args.output,[args.plan])
         raw = _read_local_bytes(args.plan,MAX_PLAN_BYTES)
-        data,report = render_wav(parse_plan(raw),args.block_frames)
-        if args.expected_output_sha256 is not None and args.expected_output_sha256 != report['sha256']:
-            raise SynthesisError('expected output SHA-256 mismatch')
-        _atomic_publish(args.output,data,suffix='.wav',overwrite=args.overwrite)
+        encoding = getattr(args, 'wav_format', None)
+        if encoding is None:
+            data,report = render_wav(parse_plan(raw),args.block_frames)
+            if args.expected_output_sha256 is not None and args.expected_output_sha256 != report['sha256']:
+                raise SynthesisError('expected output SHA-256 mismatch')
+            _atomic_publish(args.output,data,suffix='.wav',overwrite=args.overwrite)
+        else:
+            from .polyphonic_wav_export import stream_score_wav
+            report = stream_score_wav(
+                parse_plan(raw), args.output, encoding=encoding, block_frames=args.block_frames,
+                expected_sha256=args.expected_output_sha256, overwrite=args.overwrite,
+            )
         return {**report,'score_sha256':sha256(raw).hexdigest(),'output':str(args.output)}
     except SynthesisError as exc:
         raise SequenceError(str(exc)) from exc
@@ -214,6 +236,10 @@ def register_polyphonic_command(commands, output_options):
     command = commands.add_parser('synthesize',help='render original polyphonic DSP score (not neural inference)')
     command.add_argument('plan',type=Path)
     command.add_argument('--block-frames',type=int,default=4096)
+    command.add_argument(
+        '--wav-format', choices=('pcm16', 'pcm24', 'float32'),
+        help='opt in to bounded exact-frame WAV export; omit for legacy PCM24 output',
+    )
     output_options(command)
     command.set_defaults(handler=_run)
     midi = commands.add_parser('synthesize-midi', help='render PPQ MIDI notes and CC64 with one procedural timbre')
