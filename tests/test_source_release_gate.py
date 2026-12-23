@@ -502,3 +502,62 @@ def test_more_artifact_extensions_refused_before_read(suffix):
 ])
 def test_partial_signatures_do_not_classify_source_as_artifacts(source):
     gate.reject_artifact_contents("docs/format.md", source)
+
+
+def test_polyphonic_midi_gate_checks_timing_provenance_and_pcm(tmp_path):
+    import hashlib
+    import wave
+
+    wav = tmp_path / "midi.wav"
+    with wave.open(str(wav), "wb") as writer:
+        writer.setparams((2, 3, 48000, 40800, "NONE", "not compressed"))
+        writer.writeframes(b"\x01\x00\x00\x02\x00\x00" * 40800)
+
+    source_hash = hashlib.sha256(gate._polyphonic_smoke_score()).hexdigest()
+    wav_hash = hashlib.sha256(wav.read_bytes()).hexdigest()
+    report = {
+        "protocol": "sonumio-polyphonic-render-v1", "model_inference": False,
+        "midi_format": 1, "midi_tracks": 3, "midi_ppq": 96,
+        "midi_tempo_changes": 2, "midi_sha256": source_hash, "instrument": "sine",
+        "sample_rate": 48000, "channels": 2, "bits": 24, "frames": 40800,
+        "started": 2, "peak_active": 2, "stolen": 0, "dropped": 0, "clipping": 0,
+        "sha256": wav_hash,
+    }
+    assert gate._check_polyphonic_midi(report, wav, source_hash) == wav_hash
+    for field, bad in (("frames", 40799), ("midi_sha256", "0" * 64),
+                       ("midi_tempo_changes", 1), ("model_inference", True),
+                       ("peak_active", 1)):
+        with pytest.raises(RuntimeError, match="receipt or timing"):
+            gate._check_polyphonic_midi({**report, field: bad}, wav, source_hash)
+    with pytest.raises(RuntimeError, match="digest"):
+        gate._check_polyphonic_midi({**report, "sha256": "0" * 64}, wav, source_hash)
+
+
+def test_polyphonic_sustain_gate_checks_positive_timing_and_fail_closed_controls(tmp_path):
+    import hashlib
+    import wave
+    from sonumio.audio_core.polyphonic_midi import renderable_midi
+    from sonumio.audio_core.polyphonic_synthesis import Settings, SynthesisError
+    from sonumio.audio_core.polyphonic_synthesis_io import render_wav
+
+    wire = gate._polyphonic_sustain_score()
+    source_hash = hashlib.sha256(wire).hexdigest()
+    renderer, provenance = renderable_midi(wire, Settings(polyphony=4), "bell")
+    assert [v.note.stop for v in renderer._pending] == [1536, 624, 1536]
+    encoded, report = render_wav(renderer, 137)
+    wav = tmp_path / "held.wav"
+    wav.write_bytes(encoded)
+    with wave.open(str(wav), "rb") as reader:
+        assert reader.getnframes() == 35136
+    report.update(provenance)
+    assert gate._check_polyphonic_sustain(report, wav, source_hash) == report["sha256"]
+    for field, bad in (("frames", 35135), ("started", 2), ("instrument", "sine"),
+                       ("midi_sha256", "0"*64), ("clipping", 1)):
+        with pytest.raises(RuntimeError, match="receipt or timing"):
+            gate._check_polyphonic_sustain({**report, field: bad}, wav, source_hash)
+    with pytest.raises(RuntimeError, match="digest"):
+        gate._check_polyphonic_sustain({**report, "sha256": "0"*64}, wav, source_hash)
+    with pytest.raises(SynthesisError, match="CC64 needs pedal-up"):
+        renderable_midi(gate._polyphonic_smoke_score(with_sustain=True), Settings(), "bell")
+    with pytest.raises(SynthesisError, match="MIDI controls"):
+        renderable_midi(gate._polyphonic_sustain_score(unsupported_control=True), Settings(), "bell")

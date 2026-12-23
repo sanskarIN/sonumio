@@ -358,10 +358,12 @@ def _smoke_archive(archive: Path, work: Path, candidate: SourceCandidate) -> dic
         python = venv_dir / "Scripts" / "python.exe"
         console = venv_dir / "Scripts" / "sonumio.exe"
         bank_console = venv_dir / "Scripts" / "sonumio-sample-bank.exe"
+        midi_console = venv_dir / "Scripts" / "sonumio-instrument.exe"
     else:
         python = venv_dir / "bin" / "python"
         console = venv_dir / "bin" / "sonumio"
         bank_console = venv_dir / "bin" / "sonumio-sample-bank"
+        midi_console = venv_dir / "bin" / "sonumio-instrument"
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["PYTHONNOUSERSITE"] = "1"
@@ -425,13 +427,140 @@ def _smoke_archive(archive: Path, work: Path, candidate: SourceCandidate) -> dic
     if "mix-batch" not in bank_help or "prepare" not in bank_help:
         raise RuntimeError("Installed sample-bank console entrypoint is incomplete")
     sample_bank = _smoke_sample_bank(console, work, env)
+    midi = _smoke_polyphonic_midi(midi_console, work, env)
     return {
-        **sound_design, **sample_bank,
+        **sound_design, **sample_bank, **midi,
         "installed_version": reported, "source_install": "isolated non-editable",
         "generated_wav_frames": 12_000,
         "verified_wav_inspection": True, "verified_spectrum": True,
         "verified_demo": True, "demo_repeat_identical": True,
         "demo_wav_sha256": demo["wav_sha256"], "uploaded_artifacts": 0,
+    }
+
+
+def _polyphonic_smoke_score(*, with_sustain=False):
+    # Two voices in different tracks. At 96 PPQ, the first quarter at 120 BPM
+    # lasts 24,000 samples and the second at 240 BPM lasts 12,000 (48 kHz).
+    # Both gates close at sample 36,000, followed by the 4,800-frame sine tail.
+    conductor = bytes.fromhex("00ff510307a120 60ff510303d090 60ff2f00")
+    lower = bytes.fromhex("00903c64 8140803c00 00ff2f00")
+    upper = bytes.fromhex("6091436e 60814300 00ff2f00")
+    if with_sustain:
+        lower = bytes.fromhex("00b0407f") + lower
+    tracks = (conductor, lower, upper)
+    return bytes.fromhex("4d54686400000006000100030060") + b"".join(
+        b"MTrk" + len(track).to_bytes(4, "big") + track for track in tracks
+    )
+
+
+def _polyphonic_sustain_score(*, unsupported_control=False):
+    # 500 PPQ at 120 BPM: each tick is 48 samples at 48 kHz. The
+    # first and retriggered notes defer to tick 32 on channel 0, but
+    # channel 1 releases at tick 13. The final running-status value
+    # lifts the pedal. The 0.7 s bell release gives 35,136 total frames.
+    track = bytes.fromhex(
+        "00903c70 02913e61 06b04040 04903c00 01813e00 "
+        "02903c45 05803c00 01b0407f 0b403f")
+    if unsupported_control:
+        track += bytes.fromhex("01b0017f")  # CC1 after successful CC64
+    track += bytes.fromhex("00ff2f00")
+    return (bytes.fromhex("4d546864000000060000000101f4")
+            + b"MTrk" + len(track).to_bytes(4, "big") + track)
+
+
+def _check_polyphonic_midi(report, destination, midi_digest):
+    expected = {
+        "protocol": "sonumio-polyphonic-render-v1",
+        "midi_sha256": midi_digest, "midi_format": 1, "midi_tracks": 3,
+        "midi_ppq": 96, "midi_tempo_changes": 2, "instrument": "sine",
+        "sample_rate": 48000, "channels": 2, "bits": 24, "frames": 40800,
+        "started": 2, "peak_active": 2, "stolen": 0, "dropped": 0, "clipping": 0,
+    }
+    if (report.get("model_inference") is not False
+            or any(report.get(key) != item for key, item in expected.items())):
+        raise RuntimeError("Installed polyphonic MIDI receipt or timing mismatch")
+    return _check_generated_pcm({"output_sha256": report.get("sha256")},
+                                destination, (48000, 2, 3, 40800))
+
+
+def _check_polyphonic_sustain(report, destination, midi_digest):
+    expected = {
+        "protocol": "sonumio-polyphonic-render-v1",
+        "midi_sha256": midi_digest, "midi_format": 0, "midi_tracks": 1,
+        "midi_ppq": 500, "midi_tempo_changes": 1, "instrument": "bell",
+        "sample_rate": 48000, "channels": 2, "bits": 24, "frames": 35136,
+        "started": 3, "peak_active": 3, "stolen": 0, "dropped": 0, "clipping": 0,
+    }
+    if (report.get("model_inference") is not False
+            or any(report.get(key) != item for key, item in expected.items())):
+        raise RuntimeError("Installed polyphonic sustain receipt or timing mismatch")
+    return _check_generated_pcm({"output_sha256": report.get("sha256")},
+                                destination, (48000, 2, 3, 35136))
+
+
+def _smoke_polyphonic_midi(console, work, env):
+    source = work / "polyphonic MIDI score.mid"
+    destination = work / "polyphonic MIDI render.wav"
+    repeat = work / "polyphonic MIDI repeat.wav"
+    source.write_bytes(_polyphonic_smoke_score())
+    midi_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    command = [str(console), "synthesize-midi", str(source), "--instrument", "sine",
+               "--sample-rate", "48000", "--channels", "2", "--polyphony", "2"]
+    report = json.loads(_run(command + ["--output", str(destination),
+                                       "--block-frames", "509"], cwd=work, env=env).stdout)
+    digest = _check_polyphonic_midi(report, destination, midi_digest)
+    replay = json.loads(_run(command + ["--output", str(repeat),
+                                       "--block-frames", "4096",
+                                       "--expected-output-sha256", digest],
+                             cwd=work, env=env).stdout)
+    if (_check_polyphonic_midi(replay, repeat, midi_digest) != digest
+            or repeat.read_bytes() != destination.read_bytes()):
+        raise RuntimeError("Installed polyphonic MIDI output changed with block partition")
+
+    sustain_source = work / "polyphonic pedal score.mid"
+    sustain_wav = work / "polyphonic pedal render.wav"
+    sustain_replay = work / "polyphonic pedal repeat.wav"
+    sustain_data = _polyphonic_sustain_score()
+    sustain_source.write_bytes(sustain_data)
+    source_digest = hashlib.sha256(sustain_data).hexdigest()
+    command = [str(console), "synthesize-midi", str(sustain_source), "--instrument", "bell",
+               "--sample-rate", "48000", "--channels", "2", "--polyphony", "4"]
+    held = json.loads(_run(command + ["--output", str(sustain_wav),
+                                     "--block-frames", "137"], cwd=work, env=env).stdout)
+    sustain_digest = _check_polyphonic_sustain(held, sustain_wav, source_digest)
+    held_replay = json.loads(_run(command + ["--output", str(sustain_replay),
+                                            "--block-frames", "1021",
+                                            "--expected-output-sha256", sustain_digest],
+                                  cwd=work, env=env).stdout)
+    if (_check_polyphonic_sustain(held_replay, sustain_replay, source_digest) != sustain_digest
+            or sustain_replay.read_bytes() != sustain_wav.read_bytes()):
+        raise RuntimeError("Installed polyphonic sustain changed with block partition")
+
+    negatives = (
+        ("unreleased-pedal", _polyphonic_smoke_score(with_sustain=True), "CC64 needs pedal-up"),
+        ("unsupported-cc1", _polyphonic_sustain_score(unsupported_control=True), "MIDI controls"),
+        ("truncated", _polyphonic_smoke_score()[:-1], "Invalid MIDI track chunk size"),
+    )
+    for label, raw, message in negatives:
+        invalid = work / f"unsupported-{label}.mid"
+        nonexistent = work / f"unsupported-{label}.wav"
+        invalid.write_bytes(raw)
+        rejected = subprocess.run(
+            [str(console), "synthesize-midi", str(invalid), "--instrument", "sine",
+             "--output", str(nonexistent)], cwd=work, env=env, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        if (rejected.returncode != 2 or rejected.stdout
+                or message not in rejected.stderr or nonexistent.exists()):
+            raise RuntimeError(f"Installed MIDI renderer failed to reject {label} before WAV output")
+    return {
+        "verified_installed_polyphonic_midi": True, "midi_source_sha256": midi_digest,
+        "midi_wav_sha256": digest, "midi_wav_frames": 40800,
+        "midi_block_partition_identical": True,
+        "midi_checked_negative_cases": [label for label, _, _ in negatives],
+        "verified_installed_polyphonic_sustain": True,
+        "midi_sustain_source_sha256": source_digest, "midi_sustain_wav_sha256": sustain_digest,
+        "midi_sustain_wav_frames": 35136, "midi_sustain_block_partition_identical": True,
     }
 
 

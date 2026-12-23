@@ -1,0 +1,51 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {
+    "sample_rate": 24000,
+    "channels": 2,
+    "polyphony": 3,
+    "gain_mode": "score",
+    "seed": 263
+  },
+  "delay_bus": {
+    "frames": 1920,
+    "wet": 0.36,
+    "feedback": 0.37
+  },
+  "compressor_bus": {
+    "threshold_dbfs": -23,
+    "ratio": 3.5,
+    "knee_db": 5,
+    "attack_seconds": 0.005,
+    "release_seconds": 0.085
+  },
+  "notes": [
+    {
+      "identity": "lead",
+      "start": 0,
+      "stop": 5400,
+      "key": 64,
+      "instrument": "fm_keys",
+      "velocity": 112,
+      "pan": -0.28
+    },
+    {
+      "identity": "cut",
+      "start": 830,
+      "stop": 6400,
+      "key": 48,
+      "instrument": "sub_bass",
+      "velocity": 119,
+      "pan": 0.21
+    },
+    {
+      "identity": "answer",
+      "start": 2850,
+      "stop": 7200,
+      "key": 67,
+      "instrument": "bell",
+      "velocity": 100,
+      "pan": 0.42
+    }
+  ]
+}

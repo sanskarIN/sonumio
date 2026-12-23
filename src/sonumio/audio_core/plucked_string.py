@@ -15,6 +15,8 @@ import numpy as np
 from .contracts import AudioBuffer, AudioLayout, AudioSpec, check_rate, finite_float, make_buffer
 from .errors import AudioContractError, AudioLimitError
 
+MIN_STRING_DELAY = 4
+MAX_STRING_DELAY = 16000
 MAX_PLUCK_NOTES = 1024
 MAX_PLUCK_POLYPHONY = 32
 MAX_TOTAL_PLUCK_SAMPLES = 24_000_000
@@ -129,7 +131,7 @@ def loop_length(plan: PluckedStringPlan, note: PluckNote) -> int:
     # The loop interpolation term contributes a small phase delay.
     fraction = (1 - plan.voice.brightness) * .5
     length = round(plan.sample_rate / note.frequency_hz - fraction)
-    if not 4 <= length <= 16000:
+    if not MIN_STRING_DELAY <= length <= MAX_STRING_DELAY:
         raise AudioContractError("String note outside stable feedback loop range")
     return length
 
@@ -152,6 +154,39 @@ def _excite(length: int, voice: StringVoice, seed: int) -> np.ndarray:
     return excitation
 
 
+class _StringFeedback:
+    """Float64 delay ring shared by standalone and timeline string voices."""
+
+    __slots__ = ("_ring", "_pointer", "_previous", "_brightness", "_damping")
+
+    def __init__(self, length: int, voice: StringVoice, seed: int):
+        self._ring = _excite(length, voice, seed)
+        self._pointer = 0
+        self._previous = 0.
+        self._brightness = voice.brightness
+        self._damping = voice.damping
+
+    def render(self, frames: int) -> np.ndarray:
+        output = np.empty(frames, dtype=np.float64)
+        ring = self._ring
+        length = len(ring)
+        pointer = self._pointer
+        previous = self._previous
+        brightness = self._brightness
+        darkness = 1 - brightness
+        damping = self._damping
+        for n in range(frames):
+            current = float(ring[pointer])
+            output[n] = current
+            filtered = brightness * current + darkness * (current + previous) * .5
+            ring[pointer] = damping * filtered
+            previous = current
+            pointer = (pointer + 1) % length
+        self._pointer = pointer
+        self._previous = previous
+        return output
+
+
 def render_string_voice(
     note: PluckNote,
     sample_rate: int,
@@ -162,24 +197,12 @@ def render_string_voice(
     if not isinstance(note, PluckNote) or not isinstance(voice, StringVoice):
         raise AudioContractError("Expected note event and string voice")
     length = round(sample_rate / note.frequency_hz - (1 - voice.brightness) / 2)
-    if not 4 <= length <= 16000:
+    if not MIN_STRING_DELAY <= length <= MAX_STRING_DELAY:
         raise AudioContractError("String note outside stable loop range")
     frames = note.duration_frames + voice.release_frames
     if frames > MAX_TOTAL_PLUCK_SAMPLES:
         raise AudioLimitError("Single pluck exceeds maximum rendered samples")
-    ring = _excite(length, voice, note.seed)
-    output = np.empty(frames, dtype=np.float64)
-    pointer = 0
-    previous = 0.
-    for n in range(frames):
-        current = float(ring[pointer])
-        output[n] = current
-        filtered = voice.brightness * current + (
-            1 - voice.brightness
-        ) * (current + previous) * .5
-        ring[pointer] = voice.damping * filtered
-        previous = current
-        pointer = (pointer + 1) % length
+    output = _StringFeedback(length, voice, note.seed).render(frames)
     if voice.attack_frames:
         steps = min(voice.attack_frames, frames)
         output[:steps] *= np.arange(1, steps + 1) / steps
@@ -232,7 +255,7 @@ def render_plucked_strings(
     maximum, work = _polyphony(notes, plan.voice.release_frames)
     estimated = (
         plan.frames * plan.channels * 16 + work * 16
-        + MAX_PLUCK_POLYPHONY * 16000 * 8
+        + MAX_PLUCK_POLYPHONY * MAX_STRING_DELAY * 8
     )
     if estimated > MAX_PLUCK_BYTES:
         raise AudioLimitError("Plucked string working memory exceeds budget")

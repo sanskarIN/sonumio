@@ -1,0 +1,70 @@
+{
+  "format": "sonumio-polyphonic-score-v1",
+  "settings": {
+    "sample_rate": 24000,
+    "polyphony": 3,
+    "gain_mode": "score",
+    "seed": 11
+  },
+  "notes": [
+    {
+      "identity": "open electric",
+      "start": 0,
+      "stop": 5400,
+      "key": 63,
+      "velocity": 105,
+      "instrument": "fm_keys",
+      "pan": -0.32,
+      "modulation": [
+        {
+          "target": "pitch",
+          "frequency_hz": 5.5,
+          "depth": 0.015,
+          "phase_cycles": 0.25,
+          "fade_in": 0.08
+        },
+        {
+          "target": "gain",
+          "frequency_hz": 3,
+          "depth": 0.4,
+          "fade_in": 0.03
+        }
+      ]
+    },
+    {
+      "identity": "breathing string",
+      "start": 810,
+      "stop": 6600,
+      "key": 56,
+      "velocity": 106,
+      "instrument": "string",
+      "pan": 0.28,
+      "modulation": [
+        {
+          "target": "gain",
+          "frequency_hz": 4,
+          "depth": 0.77,
+          "phase_cycles": 0.1,
+          "fade_in": 0.04
+        }
+      ]
+    },
+    {
+      "identity": "moving bass",
+      "start": 1900,
+      "stop": 7800,
+      "key": 41,
+      "velocity": 93,
+      "instrument": "sub_bass",
+      "pan": 0,
+      "modulation": [
+        {
+          "target": "pitch",
+          "frequency_hz": 4.4,
+          "depth": 0.019,
+          "fade_in": 0.09
+        }
+      ]
+    }
+  ]
+}
