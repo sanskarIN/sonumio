@@ -234,3 +234,36 @@ def test_packet_and_riff_budgets_before_payload_writing(tmp_path):
 def test_exact_spec_rejects_unsupported_geometry_and_encoding(geometry, error):
     with pytest.raises(error):
         ExactWavStreamSpec(*geometry)
+
+
+def test_nested_context_is_rejected_without_aborting_outer_writer(tmp_path):
+    dst = tmp_path / "nested.wav"
+    spec = ExactWavStreamSpec(24000, 1, 2, "pcm16")
+    with WavPacketWriter(dst, spec, overwrite=True) as writer:
+        writer.push_samples(0, np.array([[0.0]], dtype=np.float64))
+        with pytest.raises(AudioContractError, match="already entered"):
+            with writer:
+                pass
+        assert writer.state == "open"
+        assert writer.frames_written == 1
+        assert not dst.exists()
+        writer.push_samples(1, np.array([[0.25]], dtype=np.float64))
+        result = writer.finish()
+    assert result.frames == 2
+    assert result.wav_sha256 == sha256(dst.read_bytes()).hexdigest()
+    assert chunks(dst.read_bytes())[-1][1] == struct.pack("<hh", 0, 8192)
+    assert not list(tmp_path.glob(".sonumio-stream-*.partial"))
+
+
+def test_unhandled_nested_writer_context_aborts_without_publication(tmp_path):
+    dst = tmp_path / "nested-abort.wav"
+    spec = ExactWavStreamSpec(24000, 1, 1, "pcm16")
+    writer = WavPacketWriter(dst, spec)
+    with pytest.raises(AudioContractError, match="already entered"):
+        with writer:
+            writer.push_samples(0, np.array([[0.0]], dtype=np.float64))
+            with writer:
+                pass
+    assert writer.state == "aborted"
+    assert not dst.exists()
+    assert not list(tmp_path.glob(".sonumio-stream-*.partial"))

@@ -173,6 +173,7 @@ class WavPacketWriter:
         self.spec = spec
         self.overwrite = overwrite
         self._state = "open"
+        self._entered = False
         self._frames = 0
         self._exact = spec if isinstance(spec, ExactWavStreamSpec) else None
         self._float32 = self._exact is not None and spec.encoding == "float32"
@@ -212,6 +213,9 @@ class WavPacketWriter:
     def __enter__(self) -> "WavPacketWriter":
         if self._state != "open":
             raise AudioContractError("Cannot re-enter finished WAV writer")
+        if self._entered:
+            raise AudioContractError("WAV packet writer context is already entered")
+        self._entered = True
         return self
 
     def __exit__(self, exc_type, exc_value, exc_traceback) -> None:
